@@ -6,7 +6,7 @@
     android:background="#F5F5F5"
     android:orientation="vertical">
 
-    <!-- En-tête supérieur : Titre Léo Agenda + navigation du mois -->
+    <!-- En-tête supérieur : Navigation du mois + Calendriers / Actualiser / + Événement -->
     <LinearLayout
         android:id="@+id/topHeaderBar"
         android:layout_width="match_parent"
@@ -15,13 +15,13 @@
         android:elevation="2dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="10dp">
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="8dp">
 
         <ImageButton
             android:id="@+id/btnPrevMonth"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Mois précédent"
             android:src="@android:drawable/ic_media_previous" />
@@ -31,22 +31,56 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:ellipsize="end"
             android:gravity="center"
+            android:maxLines="1"
             android:text="Léo Agenda"
             android:textColor="#111111"
-            android:textSize="18sp"
+            android:textSize="16sp"
             android:textStyle="bold" />
 
         <ImageButton
             android:id="@+id/btnNextMonth"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Mois suivant"
             android:src="@android:drawable/ic_media_next" />
+
+        <Button
+            android:id="@+id/btnSelectCalendars"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="2dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="8dp"
+            android:text="Agenda"
+            android:textSize="11sp" />
+
+        <ImageButton
+            android:id="@+id/btnRefreshEvents"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Actualiser les événements"
+            android:src="@android:drawable/ic_popup_sync" />
+
+        <Button
+            android:id="@+id/btnAddEvent"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="2dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="8dp"
+            android:text="+ Évén."
+            android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- Bloc calendrier mensuel interactif -->
+    <!-- Bloc calendrier mensuel interactif + liste détaillée des événements de la journée -->
     <LinearLayout
         android:id="@+id/calendarSection"
         android:layout_width="match_parent"
@@ -54,14 +88,14 @@
         android:background="#FFFFFF"
         android:orientation="vertical"
         android:paddingHorizontal="8dp"
-        android:paddingBottom="8dp">
+        android:paddingBottom="6dp">
 
         <!-- En-tête des jours de la semaine (Lun - Dim) -->
         <GridLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:columnCount="7"
-            android:paddingVertical="4dp">
+            android:paddingVertical="3dp">
 
             <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_columnWeight="1" android:gravity="center" android:text="Lun" android:textColor="#555555" android:textSize="12sp" android:textStyle="bold" />
             <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_columnWeight="1" android:gravity="center" android:text="Mar" android:textColor="#555555" android:textSize="12sp" android:textStyle="bold" />
@@ -78,6 +112,22 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:columnCount="7" />
+
+        <!-- Détails des événements de la journée sélectionnée -->
+        <ScrollView
+            android:id="@+id/dayEventsScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:maxHeight="110dp"
+            android:nestedScrollingEnabled="true">
+
+            <LinearLayout
+                android:id="@+id/dayEventsContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </ScrollView>
     </LinearLayout>
 
     <!-- Barre d'outils de la journée sélectionnée + Crayon / Gomme / Annuler / Plein écran -->
@@ -85,13 +135,13 @@
         android:id="@+id/toolbarSection"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:background="#FFFFFF"
         android:elevation="2dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="8dp"
-        android:paddingVertical="6dp">
+        android:paddingVertical="5dp">
 
         <TextView
             android:id="@+id/tvSelectedDate"
@@ -100,52 +150,52 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:paddingStart="6dp"
+            android:paddingStart="4dp"
             android:text="Journée"
             android:textColor="#111111"
-            android:textSize="14sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <Button
             android:id="@+id/btnPen"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="34dp"
             android:layout_marginHorizontal="2dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="9dp"
             android:text="Crayon"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <Button
             android:id="@+id/btnEraser"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="34dp"
             android:layout_marginHorizontal="2dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="9dp"
             android:text="Gomme"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <Button
             android:id="@+id/btnUndo"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="34dp"
             android:layout_marginHorizontal="2dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="9dp"
             android:text="Annuler"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <ImageButton
             android:id="@+id/btnFullscreen"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:layout_marginStart="2dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Plein écran"
