@@ -289,7 +289,7 @@ class DriveSyncManager(
             }.toString()
             createMultipartFile(accessToken, metaJson, content)
         } else {
-            val url = "https://www.googleapis.com/drive/upload/v3/files/$existingFileId?uploadType=media"
+            val url = "https://www.googleapis.com/upload/drive/v3/files/$existingFileId?uploadType=media"
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "PATCH"
                 doOutput = true
@@ -306,7 +306,7 @@ class DriveSyncManager(
 
     private fun createMultipartFile(accessToken: String, metadataJson: String, mediaContent: String): String {
         val boundary = "BoundaryAgendaBab${System.currentTimeMillis()}"
-        val url = "https://www.googleapis.com/drive/upload/v3/files?uploadType=multipart"
+        val url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -349,6 +349,7 @@ class DriveSyncManager(
     }
 
     private fun readResponse(conn: HttpURLConnection): String {
+        val operation = "${conn.requestMethod} ${conn.url.path}"
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val text = if (stream != null) {
@@ -358,7 +359,8 @@ class DriveSyncManager(
         }
         conn.disconnect()
         if (code !in 200..299) {
-            throw IllegalStateException("HTTP $code : ${text.take(240)}")
+            val detail = try { JSONObject(text).optJSONObject("error")?.optString("message") } catch (_: Exception) { null }
+            throw IllegalStateException("HTTP $code ($operation) : ${detail ?: "Réponse inattendue de Google Drive"}")
         }
         return text
     }
