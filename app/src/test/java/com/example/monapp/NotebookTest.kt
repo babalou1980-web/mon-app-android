@@ -38,18 +38,6 @@ class NotebookTest {
         assertEquals(merged, crypto.decryptNotePayload(crypto.encryptNotePayload(merged)))
     }
 
-    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
-    @Test fun twoPagesExportAsOneDocument() {
-        val pages = java.io.File(context.cacheDir, "pdf-test").apply { mkdirs() }
-        val data = """{"strokes":[{"id":"A","points":[{"x":10,"y":10}]}]}"""
-        val names = listOf("2026-11-30.json", "2026-11-30_p2.json")
-        names.forEach { java.io.File(pages, it).writeText(data) }
-        val bytes = java.io.ByteArrayOutputStream()
-        writeNotebookPdf(context, pages, names, bytes)
-        assertTrue(bytes.size() > 100)
-        val document = org.apache.pdfbox.pdmodel.PDDocument.load(bytes.toByteArray())
-        document.use { assertEquals(2, it.numberOfPages) }
-    }
     @Test fun phoneLaunchAndRecreationKeepTheNoteSurface() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup()
         assertNotNull(activity.get().findViewById<HandwritingView>(R.id.handwritingView))

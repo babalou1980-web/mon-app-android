@@ -54,6 +54,20 @@ jobs:
                       print(case.get("name"), (failure.text or "")[:4000])
           PY
 
+      - name: Activer KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Vérifier les pages et leur encre sur Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          disable-animations: true
+          script: gradle connectedDebugAndroidTest
+
       - name: Afficher les empreintes de signature de l'APK
         run: |
           echo "Empreintes du certificat qui a signé l'APK :"
