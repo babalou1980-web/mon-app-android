@@ -43,6 +43,11 @@ class HandwritingView @JvmOverloads constructor(
     private var activeStroke: StrokeData? = null
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
 
+    private val rulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(215, 215, 215)
+        strokeWidth = resources.displayMetrics.density
+    }
+
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -174,6 +179,13 @@ class HandwritingView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        canvas.drawColor(Color.WHITE)
+        val spacing = 30f * resources.displayMetrics.density
+        var lineY = spacing
+        while (lineY < height) {
+            canvas.drawLine(0f, lineY, width.toFloat(), lineY, rulePaint)
+            lineY += spacing
+        }
         for (stroke in strokes) {
             drawStroke(canvas, stroke)
         }
@@ -200,8 +212,11 @@ class HandwritingView @JvmOverloads constructor(
         val path = Path()
         path.moveTo(stroke.points[0].x, stroke.points[0].y)
         for (i in 1 until stroke.points.size) {
-            path.lineTo(stroke.points[i].x, stroke.points[i].y)
+            val previous = stroke.points[i - 1]
+            val next = stroke.points[i]
+            path.quadTo(previous.x, previous.y, (previous.x + next.x) / 2f, (previous.y + next.y) / 2f)
         }
+        path.lineTo(stroke.points.last().x, stroke.points.last().y)
         canvas.drawPath(path, strokePaint)
     }
 
@@ -232,6 +247,9 @@ class HandwritingView @JvmOverloads constructor(
                 if (activePointerId == MotionEvent.INVALID_POINTER_ID) return false
                 val idx = event.findPointerIndex(activePointerId)
                 if (idx < 0) return false
+                for (h in 0 until event.historySize) {
+                    handlePointerMove(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h))
+                }
                 val x = event.getX(idx)
                 val y = event.getY(idx)
                 handlePointerMove(x, y)
@@ -285,9 +303,9 @@ class HandwritingView @JvmOverloads constructor(
             Tool.PEN -> {
                 val stroke = activeStroke ?: return
                 val last = stroke.points.lastOrNull()
-                if (last == null || hypot((x - last.x).toDouble(), (y - last.y).toDouble()) >= 1.5) {
+                if (last == null || hypot((x - last.x).toDouble(), (y - last.y).toDouble()) >= 0.5) {
                     stroke.points.add(PointF(x, y))
-                    invalidate()
+                    postInvalidateOnAnimation()
                 }
             }
 
