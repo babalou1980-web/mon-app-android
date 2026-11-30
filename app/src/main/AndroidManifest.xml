@@ -9,7 +9,7 @@
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_agenda_bab"
-        android:label="Léo Agenda"
+        android:label="${launcherLabel}"
         android:roundIcon="@drawable/ic_agenda_bab"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.Light.NoActionBar">

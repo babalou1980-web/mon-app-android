@@ -8,7 +8,8 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.example.monapp"
+        applicationId = if (providers.gradleProperty("standalone").isPresent) "ca.leo.agenda.sync" else "com.example.monapp"
+        manifestPlaceholders["launcherLabel"] = if (providers.gradleProperty("standalone").isPresent) "Léo Agenda Sync" else "Léo Agenda"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = 34

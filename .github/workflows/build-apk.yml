@@ -63,10 +63,25 @@ jobs:
       - name: Vérifier les pages et leur encre sur Android
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 33
+          api-level: 30
           arch: x86_64
           disable-animations: true
-          script: gradle connectedDebugAndroidTest
+          script: |
+            gradle connectedDebugAndroidTest
+            gradle -Pstandalone assembleDebug
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell pm path com.example.monapp
+            adb shell pm path ca.leo.agenda.sync
+            adb shell am start -W -n ca.leo.agenda.sync/com.example.monapp.MainActivity
+            mkdir -p deliver
+            cp app/build/outputs/apk/debug/app-debug.apk deliver/Leo-Agenda-Sync.apk
+            gradle assembleDebug
+
+      - name: Livrer l’installation indépendante
+        uses: actions/upload-artifact@v4
+        with:
+          name: Leo-Agenda-Sync
+          path: deliver/Leo-Agenda-Sync.apk
 
       - name: Afficher les empreintes de signature de l'APK
         run: |
