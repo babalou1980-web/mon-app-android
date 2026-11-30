@@ -86,6 +86,7 @@ class DriveReplicaTest {
             fun sync(s: DriveSyncManager) {
                 val result = s.syncNotesBidirectional("test")
                 assertTrue(result.message, result.success)
+                assertEquals(1, result.syncedDaysCount)
             }
             sync(sa)
             sync(sb)

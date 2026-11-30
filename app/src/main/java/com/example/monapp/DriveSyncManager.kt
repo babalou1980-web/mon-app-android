@@ -379,5 +379,5 @@ class DriveSyncManager(
 internal fun writePage(file: File, contents: String) {
     val temp = File(file.parentFile, file.name + ".tmp")
     temp.writeText(contents)
-    android.system.Os.rename(temp.path, file.path)
+    if (!temp.renameTo(file)) throw java.io.IOException("Impossible de remplacer la page " + file.name)
 }
