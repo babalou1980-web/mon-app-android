@@ -32,11 +32,11 @@ jobs:
       - name: Compiler l'APK Debug
         run: gradle assembleDebug
 
-      - name: Afficher l'empreinte SHA-1 de signature
+      - name: Afficher les empreintes de signature de l'APK
         run: |
-          if [ -f ~/.android/debug.keystore ]; then
-            keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:"
-          fi
+          echo "Empreintes du certificat qui a signé l'APK :"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -E "Signer #1 certificate SHA-1 digest:|Signer #1 certificate SHA-256 digest:"
+          echo "ATTENTION : la signature debug est générée sur le runner GitHub et peut changer à chaque compilation."
 
       - name: Téléverser l'APK
         uses: actions/upload-artifact@v4
