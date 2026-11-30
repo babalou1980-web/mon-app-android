@@ -334,6 +334,10 @@ class DriveSyncManager(
     private fun openJsonConnection(urlStr: String, method: String, accessToken: String): HttpURLConnection {
         return (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            if (method == "POST" || method == "PATCH") {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            }
             connectTimeout = 15_000
             readTimeout = 15_000
             setRequestProperty("Authorization", "Bearer $accessToken")
