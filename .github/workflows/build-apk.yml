@@ -32,6 +32,12 @@ jobs:
       - name: Compiler l'APK Debug
         run: gradle assembleDebug
 
+      - name: Afficher l'empreinte SHA-1 de signature
+        run: |
+          if [ -f ~/.android/debug.keystore ]; then
+            keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:"
+          fi
+
       - name: Téléverser l'APK
         uses: actions/upload-artifact@v4
         with:
