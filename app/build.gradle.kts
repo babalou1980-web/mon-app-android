@@ -38,6 +38,7 @@ android {
 }
 
 dependencies {
+    testImplementation("org.apache.pdfbox:pdfbox:2.0.32")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("junit:junit:4.13.2")

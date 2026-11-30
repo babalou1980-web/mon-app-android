@@ -37,6 +37,18 @@ class DriveSyncManager(
     private val networkCheck: (() -> Boolean)? = null
 ) {
 
+    private data class RemotePage(val name: String, val id: String, val checksum: String)
+    private val remoteCache = java.util.LinkedHashMap<String, Pair<String, String>>(32, 0.75f, true)
+    private fun remotePage(token: String, page: RemotePage): String {
+        val cached = remoteCache[page.id]
+        if (page.checksum.isNotEmpty() && cached != null && cached.first == page.checksum) return cached.second
+        val raw = cryptoManager.decryptNotePayload(downloadFileContent(token, page.id))
+        if (page.checksum.isNotEmpty()) {
+            remoteCache[page.id] = page.checksum to raw
+            if (remoteCache.size > 50) remoteCache.remove(remoteCache.keys.first())
+        }
+        return raw
+    }
     private val http = okhttp3.OkHttpClient()
     private val prefs = context.getSharedPreferences("leo_agenda_sync", Context.MODE_PRIVATE)
     private val dateKeyRegex = Regex("""(?:\d{4}-\d{2}-\d{2}|ev-[a-f0-9]{64})(?:_p[1-9]\d*)?""")
@@ -170,8 +182,9 @@ class DriveSyncManager(
                 val remotes = remoteFiles[dateKey].orEmpty()
                 var remoteUnion: String? = null
                 var own: Pair<String, String>? = null
-                for ((name, id) in remotes) {
-                    val raw = cryptoManager.decryptNotePayload(downloadFileContent(accessToken, id))
+                for (remote in remotes) {
+                    val (name, id) = remote
+                    val raw = remotePage(accessToken, remote)
                     remoteUnion = cryptoManager.mergeNotes(remoteUnion, raw, dateKey)
                     if (name == "note_${dateKey}~$replica.enc.json") own = id to raw
                 }
@@ -237,10 +250,10 @@ class DriveSyncManager(
         return if (arr.length() > 0) arr.getJSONObject(0).getString("id") else null
     }
 
-    private fun listNoteFilesInFolder(accessToken: String, folderId: String): Map<String, List<Pair<String, String>>> {
+    private fun listNoteFilesInFolder(accessToken: String, folderId: String): Map<String, List<RemotePage>> {
         val q = "'$folderId' in parents and trashed = false"
-        val base = "$apiHost/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&pageSize=200&fields=nextPageToken,files(id,name)"
-        val result = mutableMapOf<String, MutableList<Pair<String, String>>>()
+        val base = "$apiHost/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&pageSize=200&fields=nextPageToken,files(id,name,md5Checksum)"
+        val result = mutableMapOf<String, MutableList<RemotePage>>()
         var token = ""
         do {
             val url = if (token.isEmpty()) base else "$base&pageToken=${URLEncoder.encode(token, "UTF-8")}"
@@ -251,7 +264,7 @@ class DriveSyncManager(
                 val name = item.getString("name")
                 if (!name.startsWith("note_") || !name.endsWith(".enc.json")) continue
                 val key = name.removePrefix("note_").removeSuffix(".enc.json").substringBefore('~')
-                if (key.matches(dateKeyRegex)) result.getOrPut(key) { mutableListOf() }.add(name to item.getString("id"))
+                if (key.matches(dateKeyRegex)) result.getOrPut(key) { mutableListOf() }.add(RemotePage(name, item.getString("id"), item.optString("md5Checksum")))
             }
             token = response.optString("nextPageToken")
         } while (token.isNotEmpty())

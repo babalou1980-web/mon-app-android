@@ -91,25 +91,7 @@ class MainActivity : AppCompatActivity() {
     private var pdfFiles = arrayListOf<String>()
     private val pdfPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         if (uri != null) runCatching {
-            val pdf = android.graphics.pdf.PdfDocument()
-            try {
-                pdfFiles.forEachIndexed { index, name ->
-                    val raw = File(notesDir, name).takeIf { it.exists() }?.readText()
-                    val out = pdf.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, index + 1).create())
-                    val view = HandwritingView(this)
-                    view.layout(0, 0, 595, 813)
-                    view.loadFromJson(raw)
-                    out.canvas.save()
-                    out.canvas.translate(0f, 25f)
-                    view.draw(out.canvas)
-                    out.canvas.restore()
-                    val info = raw?.let { org.json.JSONObject(it).optJSONObject("context") }
-                    val label = info?.optString("title")?.takeIf { it.isNotBlank() } ?: name.substringBefore('_').removeSuffix(".json")
-                    out.canvas.drawText(label.take(85) + "   •   " + (index + 1), 12f, 17f, android.graphics.Paint(1).apply { textSize = 10f })
-                    pdf.finishPage(out)
-                }
-                requireNotNull(contentResolver.openOutputStream(uri)).use { pdf.writeTo(it) }
-            } finally { pdf.close() }
+            requireNotNull(contentResolver.openOutputStream(uri)).use { writeNotebookPdf(this, notesDir, pdfFiles, it) }
         }.onFailure { Toast.makeText(this, "Échec de l’export PDF : " + it.localizedMessage, Toast.LENGTH_LONG).show() }
     }
     private fun book(cal: Calendar = selectedDate) = eventBook ?: keyFormat.format(cal.time)
@@ -441,6 +423,16 @@ class MainActivity : AppCompatActivity() {
             page = it.getInt("page", 1)
             pdfFiles = it.getStringArrayList("pdf") ?: arrayListOf()
         }
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    isFullscreen -> toggleFullscreen()
+                    eventBook != null -> openBook(null, "", keyFormat.format(selectedDate.time))
+                    daily && !boox -> { daily = false; renderAll() }
+                    else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
+                }
+            }
+        })
         handwritingView.onPageSwipe = { direction ->
             val last = pages(book()).maxOfOrNull { pageNumber(it) } ?: 0
             page = (page + direction).coerceIn(1, last + 1)
