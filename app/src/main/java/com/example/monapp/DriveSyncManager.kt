@@ -63,14 +63,14 @@ class DriveSyncManager(
         return pending.isNotEmpty()
     }
 
-    fun markDatePending(dateKey: String) {
+    @Synchronized fun markDatePending(dateKey: String) {
         if (!dateKey.matches(dateKeyRegex)) return
         val current = prefs.getStringSet(KEY_PENDING_DATES, emptySet())?.toMutableSet() ?: mutableSetOf()
         current.add(dateKey)
         prefs.edit().putStringSet(KEY_PENDING_DATES, current).apply()
     }
 
-    fun clearPendingDate(dateKey: String) {
+    @Synchronized fun clearPendingDate(dateKey: String) {
         val current = prefs.getStringSet(KEY_PENDING_DATES, emptySet())?.toMutableSet() ?: mutableSetOf()
         if (current.remove(dateKey)) {
             prefs.edit().putStringSet(KEY_PENDING_DATES, current).apply()
@@ -111,6 +111,7 @@ class DriveSyncManager(
             val remoteSalt = obj.optString("saltB64", "").ifBlank { null }
             val remoteVerifier = obj.optString("verifierBlob", "").ifBlank { null }
             if (remoteSalt != null && remoteVerifier != null) {
+                check(cryptoManager.getSaltBase64() == remoteSalt && cryptoManager.decryptNotePayload(remoteVerifier) == "AGENDA_BAB_V03_OK") { "Reconnectez le compte et saisissez la phrase secrète du coffre Drive." }
                 cryptoManager.setSaltBase64IfMissing(remoteSalt)
                 cryptoManager.setVerifierBlobIfMissing(remoteVerifier)
                 return VaultRemoteMeta(remoteSalt, remoteVerifier)

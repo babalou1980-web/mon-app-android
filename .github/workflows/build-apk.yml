@@ -40,7 +40,19 @@ jobs:
           fi
 
       - name: Compiler l'APK Debug
-        run: gradle assembleDebug
+        run: gradle assembleDebug testDebugUnitTest
+
+      - name: Résultats des tests
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in glob.glob("app/build/test-results/*/*.xml"):
+              for case in ET.parse(path).iter("testcase"):
+                  failure = case.find("failure")
+                  if failure is not None:
+                      print(case.get("name"), (failure.text or "")[:4000])
+          PY
 
       - name: Afficher les empreintes de signature de l'APK
         run: |

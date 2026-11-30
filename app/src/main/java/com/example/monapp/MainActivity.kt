@@ -91,7 +91,8 @@ class MainActivity : AppCompatActivity() {
     private var pdfFiles = arrayListOf<String>()
     private val pdfPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         if (uri != null) runCatching {
-            android.graphics.pdf.PdfDocument().use { pdf ->
+            val pdf = android.graphics.pdf.PdfDocument()
+            try {
                 pdfFiles.forEachIndexed { index, name ->
                     val raw = File(notesDir, name).takeIf { it.exists() }?.readText()
                     val out = pdf.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, index + 1).create())
@@ -108,7 +109,7 @@ class MainActivity : AppCompatActivity() {
                     pdf.finishPage(out)
                 }
                 requireNotNull(contentResolver.openOutputStream(uri)).use { pdf.writeTo(it) }
-            }
+            } finally { pdf.close() }
         }.onFailure { Toast.makeText(this, "Échec de l’export PDF : " + it.localizedMessage, Toast.LENGTH_LONG).show() }
     }
     private fun book(cal: Calendar = selectedDate) = eventBook ?: keyFormat.format(cal.time)
@@ -187,6 +188,7 @@ class MainActivity : AppCompatActivity() {
         val paper = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(calendarPane, if (wide) LinearLayout.LayoutParams(0, -1, 0.37f) else LinearLayout.LayoutParams(-1, 0, 0.49f))
         root.addView(paper, if (wide) LinearLayout.LayoutParams(0, -1, 0.63f) else LinearLayout.LayoutParams(-1, 0, 0.51f))
+        tvMonthTitle.minWidth = (118 * resources.displayMetrics.density).toInt()
         val headerScroll = android.widget.HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = false }
         headerScroll.addView(topHeaderBar)
         calendarPane.addView(headerScroll, -1, -2)
@@ -580,11 +582,7 @@ class MainActivity : AppCompatActivity() {
         bgExecutor.execute {
             try {
                 val token = GoogleAuthUtil.getToken(this, acct, "oauth2:$DRIVE_FILE_SCOPE")
-                val meta = try {
-                    driveSyncManager.fetchVaultMeta(token)
-                } catch (_: Exception) {
-                    VaultRemoteMeta(null, null)
-                }
+                val meta = driveSyncManager.fetchVaultMeta(token)
 
                 runOnUiThread {
                     if (meta.saltB64 != null && meta.verifierBlob != null) {
@@ -592,7 +590,8 @@ class MainActivity : AppCompatActivity() {
                         cryptoManager.setVerifierBlobIfMissing(meta.verifierBlob)
                     }
 
-                    if (!cryptoManager.hasPassphraseConfigured()) {
+                    if (!cryptoManager.hasPassphraseConfigured() ||
+                        (meta.saltB64 != null && meta.saltB64 != cryptoManager.getSaltBase64())) {
                         showPassphraseDialog(
                             remoteSalt = meta.saltB64,
                             remoteVerifier = meta.verifierBlob,
@@ -661,7 +660,7 @@ class MainActivity : AppCompatActivity() {
 
             runOnUiThread {
                 isSyncingNow = false
-                if (report.success && !handwritingView.isDrawing) {
+                if (report.success && !handwritingView.isDrawing && !dirty) {
                     loadNoteForDate(selectedDate)
                     renderCalendarGrid()
                 }
@@ -932,7 +931,13 @@ class MainActivity : AppCompatActivity() {
             dayCal.get(Calendar.DAY_OF_MONTH)
         )
         return monthEvents.filter { ev ->
-            ev.beginMillis <= dayEnd && ev.endMillis >= dayStart
+            if (ev.allDay) {
+                val utc = java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC")).apply {
+                    clear()
+                    set(dayCal.get(Calendar.YEAR), dayCal.get(Calendar.MONTH), dayCal.get(Calendar.DAY_OF_MONTH))
+                }.timeInMillis
+                ev.beginMillis < utc + 86_400_000L && ev.endMillis > utc
+            } else ev.beginMillis <= dayEnd && ev.endMillis > dayStart
         }
     }
 
@@ -1211,6 +1216,7 @@ class MainActivity : AppCompatActivity() {
         saveNoteForDate(selectedDate, recordBackup = true)
         isFullscreen = !isFullscreen
         val visibility = if (isFullscreen) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.canvasContainer).parent.let { (it as View).requestLayout() }
         calendarPane.visibility = visibility
         topHeaderBar.visibility = visibility
         calendarSection.visibility = visibility
@@ -1399,6 +1405,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         for (ev in evs) {
+            val stableKey = runCatching { eventKey(ev) }.getOrNull()
+            val annotated = stableKey != null && pages(stableKey).isNotEmpty()
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1415,7 +1423,7 @@ class MainActivity : AppCompatActivity() {
                     setColor(if (boox) Color.WHITE else Color.rgb(43,45,49))
                 }
                 setOnClickListener {
-                    val key = runCatching { eventKey(ev) }.getOrNull()
+                    val key = stableKey
                     if (key != null) openBook(key, ev.title, keyFormat.format(selectedDate.time))
                     else Toast.makeText(this@MainActivity, "L’événement attend son identifiant de synchronisation.", Toast.LENGTH_SHORT).show()
                 }
@@ -1431,7 +1439,7 @@ class MainActivity : AppCompatActivity() {
 
             val timeLabel = if (ev.allDay) "Jour" else timeFormat.format(ev.beginMillis)
             val tvItem = TextView(this).apply {
-                text = "$timeLabel • ${ev.title}" + if (ev.location.isNotBlank()) " (${ev.location})" else ""
+                text = (if (annotated) "✎  " else "") + "$timeLabel • ${ev.title}" + if (ev.location.isNotBlank()) " (${ev.location})" else ""
                 textSize = 12f
                 maxLines = 1
                 setTextColor(if (boox) Color.BLACK else Color.WHITE)
