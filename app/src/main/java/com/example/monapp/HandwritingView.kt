@@ -159,6 +159,17 @@ class HandwritingView @JvmOverloads constructor(
                 }
 
                 val strokesArray = root.optJSONArray("strokes")
+                var legacyExtent = 1f
+                if (strokesArray != null) for (i in 0 until strokesArray.length()) {
+                    val stroke = strokesArray.optJSONObject(i) ?: continue
+                    if (stroke.has("pressure")) continue
+                    val points = stroke.optJSONArray("points") ?: continue
+                    for (j in 0 until points.length()) {
+                        val pt = points.optJSONObject(j) ?: continue
+                        legacyExtent = maxOf(legacyExtent, pt.optDouble("x", 0.0).toFloat() / 990f,
+                            pt.optDouble("y", 0.0).toFloat() / 1390f)
+                    }
+                }
                 if (strokesArray != null) {
                     for (i in 0 until strokesArray.length()) {
                         val strokeObj = strokesArray.optJSONObject(i) ?: continue
@@ -173,7 +184,8 @@ class HandwritingView @JvmOverloads constructor(
                                 val ptObj = ptsArray.optJSONObject(j) ?: continue
                                 val x = ptObj.optDouble("x", 0.0).toFloat()
                                 val y = ptObj.optDouble("y", 0.0).toFloat()
-                                ptsList.add(PointF(x, y))
+                                val scale = if (strokeObj.has("pressure")) 1f else legacyExtent
+                                ptsList.add(PointF(x / scale, y / scale))
                             }
                         }
                         if (ptsList.isNotEmpty()) {
@@ -288,8 +300,10 @@ class HandwritingView @JvmOverloads constructor(
                 val idx = event.findPointerIndex(activePointerId)
                 if (idx < 0) return false
                 for (h in 0 until event.historySize) {
+                    pressure = event.getHistoricalPressure(idx, h)
                     handlePointerMove((event.getHistoricalX(idx, h) - leftMargin) / zoom, event.getHistoricalY(idx, h) / zoom)
                 }
+                pressure = event.getPressure(idx)
                 val x = (event.getX(idx) - leftMargin) / zoom
                 val y = event.getY(idx) / zoom
                 handlePointerMove(x, y)
@@ -306,6 +320,9 @@ class HandwritingView @JvmOverloads constructor(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (pointerId == activePointerId || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        handlePointerMove((event.getX(actionIndex) - leftMargin) / zoom, event.getY(actionIndex) / zoom)
+                    }
                     handlePointerUp()
                     activePointerId = MotionEvent.INVALID_POINTER_ID
                 }

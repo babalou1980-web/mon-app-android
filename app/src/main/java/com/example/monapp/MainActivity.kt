@@ -160,6 +160,37 @@ class MainActivity : AppCompatActivity() {
         actions["Exporter ce carnet en PDF"] = { export(pages(book())) }
         actions["Exporter la journée en PDF"] = { export((pages(day) + records.filter { it.second.optString("date") == day }.map { it.first }).distinct()) }
         if (related.isNotEmpty()) actions["Exporter le dossier en PDF"] = { export(related.map { it.first }) }
+        val currentBook = eventBook
+        if (currentBook != null) {
+            val first = File(notesDir, currentBook + ".json")
+            val stored = records.firstOrNull { it.first == first }?.second
+            val previousKey = stored?.optString("previous").orEmpty()
+            val previous = records.firstOrNull { it.first.nameWithoutExtension.substringBefore("_p") == previousKey }
+            if (previous != null) actions["Ouvrir l’audience liée"] = {
+                openBook(previousKey, previous.second.optString("title"), previous.second.optString("date"))
+            }
+            val candidates = (if (related.isEmpty()) records else related)
+                .filter { it.first.nameWithoutExtension.substringBefore("_p") != currentBook }
+                .distinctBy { it.first.nameWithoutExtension.substringBefore("_p") }
+            if (candidates.isNotEmpty()) actions["Lier une audience précédente…"] = {
+                AlertDialog.Builder(this).setTitle("Choisir le carnet à lier").setItems(candidates.map {
+                    it.second.optString("date") + "  " + it.second.optString("title")
+                }.toTypedArray()) { _, position ->
+                    val target = candidates[position].first.nameWithoutExtension.substringBefore("_p")
+                    synchronized(notesDir) {
+                        val obj = if (first.exists()) org.json.JSONObject(first.readText()) else org.json.JSONObject()
+                        val now = System.currentTimeMillis()
+                        obj.put("context", org.json.JSONObject().put("title", bookTitle).put("date", bookDate)
+                            .put("previous", target).put("ts", now))
+                        obj.put("updatedAt", now)
+                        writePage(first, obj.toString())
+                    }
+                    driveSyncManager.markDatePending(currentBook)
+                    scheduleDebouncedDriveSync()
+                    Toast.makeText(this, "Audience liée.", Toast.LENGTH_SHORT).show()
+                }.show()
+            }
+        }
         val history = if (related.isEmpty()) records else related
         if (history.isNotEmpty()) actions[if (related.isEmpty()) "Carnets enregistrés" else "Historique du dossier"] = {
             val books = history.distinctBy { it.first.nameWithoutExtension.substringBefore("_p") }
@@ -189,6 +220,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(calendarPane, if (wide) LinearLayout.LayoutParams(0, -1, 0.37f) else LinearLayout.LayoutParams(-1, 0, 0.49f))
         root.addView(paper, if (wide) LinearLayout.LayoutParams(0, -1, 0.63f) else LinearLayout.LayoutParams(-1, 0, 0.51f))
         tvMonthTitle.minWidth = (118 * resources.displayMetrics.density).toInt()
+        tvMonthTitle.layoutParams = LinearLayout.LayoutParams(-2, -2, 1f)
         val headerScroll = android.widget.HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = false }
         headerScroll.addView(topHeaderBar)
         calendarPane.addView(headerScroll, -1, -2)
@@ -225,11 +257,13 @@ class MainActivity : AppCompatActivity() {
     }
     private var startX = 0f
     private var startY = 0f
+    private var onMonthGrid = false
     private var onCalendar = false
     override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
         if (::calendarPane.isInitialized && e.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
             val rect = android.graphics.Rect()
             onCalendar = calendarSection.getGlobalVisibleRect(rect) && rect.contains(e.rawX.toInt(), e.rawY.toInt())
+            onMonthGrid = calendarGrid.getGlobalVisibleRect(rect) && rect.contains(e.rawX.toInt(), e.rawY.toInt())
             startX = e.rawX
             startY = e.rawY
         }
@@ -241,7 +275,7 @@ class MainActivity : AppCompatActivity() {
                 super.dispatchTouchEvent(cancel)
                 cancel.recycle()
                 val step = if (dx < 0) 1 else -1
-                if (daily || boox) chooseDay((selectedDate.clone() as Calendar).apply { add(Calendar.DATE, step) })
+                if (!onMonthGrid) chooseDay((selectedDate.clone() as Calendar).apply { add(Calendar.DATE, step) })
                 else { displayedMonth.add(Calendar.MONTH, step); reloadMonthEvents(); renderAll() }
                 return true
             }
@@ -591,7 +625,7 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     if (!cryptoManager.hasPassphraseConfigured() ||
-                        (meta.saltB64 != null && meta.saltB64 != cryptoManager.getSaltBase64())) {
+                        (meta.verifierBlob != null && runCatching { cryptoManager.decryptNotePayload(meta.verifierBlob) }.getOrNull() != "AGENDA_BAB_V03_OK")) {
                         showPassphraseDialog(
                             remoteSalt = meta.saltB64,
                             remoteVerifier = meta.verifierBlob,
@@ -1216,7 +1250,7 @@ class MainActivity : AppCompatActivity() {
         saveNoteForDate(selectedDate, recordBackup = true)
         isFullscreen = !isFullscreen
         val visibility = if (isFullscreen) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.canvasContainer).parent.let { (it as View).requestLayout() }
+        if (!boox) findViewById<LinearLayout>(R.id.rootLayout).getChildAt(1).visibility = visibility
         calendarPane.visibility = visibility
         topHeaderBar.visibility = visibility
         calendarSection.visibility = visibility
@@ -1231,6 +1265,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderAll() {
+        if (!boox) {
+            val paper = findViewById<View>(R.id.canvasContainer).parent as View
+            paper.visibility = if (daily || isFullscreen) View.VISIBLE else View.GONE
+            val root = findViewById<LinearLayout>(R.id.rootLayout)
+            root.getChildAt(1).visibility = if (daily && !isFullscreen) View.VISIBLE else View.GONE
+        }
         renderCalendarGrid()
         renderDayEvents()
         updateSyncStatusUi()
@@ -1268,7 +1308,7 @@ class MainActivity : AppCompatActivity() {
 
         val maxDaysInMonth = displayedMonth.getActualMaximum(Calendar.DAY_OF_MONTH)
         val dp = resources.displayMetrics.density
-        val cellHeightPx = (44 * dp).toInt()
+        val cellHeightPx = ((if (!boox && !daily) 88 else 44) * dp).toInt()
 
         for (i in 0 until leadingEmptyCells) {
             val emptyView = View(this).apply {
@@ -1373,6 +1413,18 @@ class MainActivity : AppCompatActivity() {
 
             cellContainer.addView(tvDay)
             cellContainer.addView(indicatorsRow)
+            if (!boox && !daily) for (item in dayEvs.take(2)) {
+                val chip = TextView(this).apply {
+                    text = item.title
+                    textSize = 9f
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(3, 0, 3, 0)
+                    setTextColor(if (Color.luminance(item.color) > 0.4f) Color.BLACK else Color.WHITE)
+                    setBackgroundColor(item.color)
+                }
+                cellContainer.addView(chip, LinearLayout.LayoutParams(-1, -2))
+            }
             calendarGrid.addView(cellContainer)
         }
     }
@@ -1475,6 +1527,8 @@ class MainActivity : AppCompatActivity() {
         if (eventBook != null) raw.put("context", org.json.JSONObject().put("title", bookTitle).put("date", bookDate).put("ts", System.currentTimeMillis()))
         synchronized(notesDir) {
             val previous = file.takeIf { it.exists() }?.readText()
+            val previousLink = previous?.let { org.json.JSONObject(it).optJSONObject("context")?.optString("previous") }
+            if (!previousLink.isNullOrBlank()) raw.optJSONObject("context")?.put("previous", previousLink)
             val merged = cryptoManager.mergeNotes(previous, raw.toString(), key)
             if (previous != null && recordBackup) cryptoManager.saveBackupSnapshot(key, previous, "local")
             writePage(file, merged)

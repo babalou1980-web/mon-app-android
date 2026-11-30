@@ -291,7 +291,7 @@ class CryptoNoteManager(private val context: Context) {
             val obj = JSONObject(jsonStr)
             val strokes = obj.optJSONArray("strokes")
             val deleted = obj.optJSONArray("deletedIds")
-            (strokes == null || strokes.length() == 0) && (deleted == null || deleted.length() == 0)
+            obj.optJSONObject("context") == null && (strokes == null || strokes.length() == 0) && (deleted == null || deleted.length() == 0)
         } catch (_: Exception) {
             true
         }
