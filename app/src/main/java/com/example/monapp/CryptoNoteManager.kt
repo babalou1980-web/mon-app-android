@@ -149,13 +149,15 @@ class CryptoNoteManager(private val context: Context) {
      * et un horodatage `ts`, tout en conservant `tool`, `color`, `width` et `points` à l'identique.
      */
     fun normalizeNoteJson(rawJson: String?, dateKey: String, deviceTag: String): String {
+        var info: JSONObject? = null
         val strokesOut = JSONArray()
         val deletedIdsMap = linkedMapOf<String, Long>()
-        var updatedAt = System.currentTimeMillis()
+        var updatedAt = 0L
 
         if (!rawJson.isNullOrBlank()) {
             try {
                 val root = JSONObject(rawJson)
+                info = root.optJSONObject("context")
                 updatedAt = root.optLong("updatedAt", updatedAt)
                 val strokesArr = root.optJSONArray("strokes") ?: JSONArray()
                 for (i in 0 until strokesArr.length()) {
@@ -200,6 +202,7 @@ class CryptoNoteManager(private val context: Context) {
         return JSONObject().apply {
             put("date", dateKey)
             put("updatedAt", updatedAt)
+            put("context", info)
             put("device", deviceTag)
             put("strokes", strokesOut)
             put("deletedIds", deletedArray)
@@ -255,14 +258,14 @@ class CryptoNoteManager(private val context: Context) {
         absorbStrokes(localObj.optJSONArray("strokes"))
         absorbStrokes(remoteObj.optJSONArray("strokes"))
 
-        val sortedStrokes = mergedStrokesById.values.sortedBy { it.optLong("ts", 0L) }
+        val sortedStrokes = mergedStrokesById.values.sortedWith(compareBy<JSONObject> { it.optLong("ts", 0L) }.thenBy { it.optString("id") })
         val finalStrokes = JSONArray()
         for (s in sortedStrokes) {
             finalStrokes.put(s)
         }
 
         val finalDeleted = JSONArray()
-        for ((id, ts) in tombstones) {
+        for ((id, ts) in tombstones.toSortedMap()) {
             finalDeleted.put(JSONObject().put("id", id).put("ts", ts))
         }
 
@@ -276,6 +279,7 @@ class CryptoNoteManager(private val context: Context) {
         return JSONObject().apply {
             put("date", dateKey)
             put("updatedAt", maxUpdated)
+            put("context", listOfNotNull(localObj.optJSONObject("context"), remoteObj.optJSONObject("context")).maxByOrNull { it.optLong("ts") })
             put("strokes", finalStrokes)
             put("deletedIds", finalDeleted)
         }.toString()

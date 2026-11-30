@@ -79,6 +79,184 @@ class MainActivity : AppCompatActivity() {
     private lateinit var selectedDate: Calendar
     private lateinit var todayDate: Calendar
 
+    private var eventBook: String? = null
+    private var bookTitle = ""
+    private var bookDate = ""
+    private var page = 1
+    private var dirty = false
+    private var daily = false
+    private val boox get() = listOf(android.os.Build.BRAND, android.os.Build.MANUFACTURER, android.os.Build.MODEL)
+        .any { it.contains("onyx", true) || it.contains("boox", true) || it.equals("TabX", true) }
+    private lateinit var calendarPane: LinearLayout
+    private var pdfFiles = arrayListOf<String>()
+    private val pdfPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null) runCatching {
+            android.graphics.pdf.PdfDocument().use { pdf ->
+                pdfFiles.forEachIndexed { index, name ->
+                    val raw = File(notesDir, name).takeIf { it.exists() }?.readText()
+                    val out = pdf.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, index + 1).create())
+                    val view = HandwritingView(this)
+                    view.layout(0, 0, 595, 813)
+                    view.loadFromJson(raw)
+                    out.canvas.save()
+                    out.canvas.translate(0f, 25f)
+                    view.draw(out.canvas)
+                    out.canvas.restore()
+                    val info = raw?.let { org.json.JSONObject(it).optJSONObject("context") }
+                    val label = info?.optString("title")?.takeIf { it.isNotBlank() } ?: name.substringBefore('_').removeSuffix(".json")
+                    out.canvas.drawText(label.take(85) + "   •   " + (index + 1), 12f, 17f, android.graphics.Paint(1).apply { textSize = 10f })
+                    pdf.finishPage(out)
+                }
+                requireNotNull(contentResolver.openOutputStream(uri)).use { pdf.writeTo(it) }
+            }
+        }.onFailure { Toast.makeText(this, "Échec de l’export PDF : " + it.localizedMessage, Toast.LENGTH_LONG).show() }
+    }
+    private fun book(cal: Calendar = selectedDate) = eventBook ?: keyFormat.format(cal.time)
+    private fun pageKey(cal: Calendar = selectedDate) = book(cal) + if (page == 1) "" else "_p$page"
+    private fun pageNumber(file: File) = file.nameWithoutExtension.substringAfter("_p", "1").toInt()
+    private fun pages(key: String) = notesDir.listFiles().orEmpty().filter {
+        it.extension == "json" && it.nameWithoutExtension.substringBefore("_p") == key
+    }.sortedBy { pageNumber(it) }
+    private fun cases(title: String) = Regex("""500[ -]?01[ -]?[0-9]{3}[ -]?[0-9]{3}[ -]?[0-9]{3}""")
+        .findAll(title).map { hit -> hit.value.filter { it.isDigit() } }.toSet()
+    private fun archives() = notesDir.listFiles().orEmpty().filter { it.extension == "json" }.mapNotNull { f ->
+        runCatching { org.json.JSONObject(f.readText()).optJSONObject("context")?.let { f to it } }.getOrNull()
+    }.sortedWith(compareBy({ it.second.optString("date") }, { it.first.nameWithoutExtension.substringBefore("_p") }, { pageNumber(it.first) }))
+    private fun eventKey(ev: CalendarEventItem): String? {
+        val uri = android.content.ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, ev.eventId)
+        return contentResolver.query(uri, arrayOf(CalendarContract.Events._SYNC_ID, CalendarContract.Events.UID_2445,
+            CalendarContract.Events.ORIGINAL_SYNC_ID, CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+            CalendarContract.Events.RDATE, CalendarContract.Events.OWNER_ACCOUNT), null, null, null)?.use { c ->
+            if (!c.moveToFirst()) return@use null
+            val uid = c.getString(2) ?: c.getString(0) ?: c.getString(1) ?: return@use null
+            val occurrence = if (!c.isNull(3)) c.getLong(3) else if (!ev.rrule.isNullOrEmpty() || !c.getString(4).isNullOrEmpty()) ev.beginMillis else 0L
+            val raw = listOf(c.getString(5).orEmpty(), uid, occurrence.toString()).joinToString("\u0000")
+            "ev-" + java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+        }
+    }
+    private fun chooseDay(cal: Calendar) {
+        selectedDate = cal.clone() as Calendar
+        displayedMonth = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
+        reloadMonthEvents()
+        openBook(null, "", keyFormat.format(cal.time))
+    }
+    private fun openBook(key: String?, title: String, date: String) {
+        eventBook = key
+        bookTitle = title
+        bookDate = date
+        page = 1
+        daily = true
+        loadNoteForDate(selectedDate)
+        renderAll()
+    }
+    private fun notebookMenu() {
+        val records = archives()
+        val related = records.filter { (_, info) -> cases(info.optString("title")).intersect(cases(bookTitle)).isNotEmpty() }
+        val day = keyFormat.format(selectedDate.time)
+        val actions = linkedMapOf<String, () -> Unit>()
+        actions["Notes de la journée"] = { openBook(null, "", day) }
+        actions["Exporter cette page en PDF"] = { export(listOf(noteFileFor(selectedDate))) }
+        actions["Exporter ce carnet en PDF"] = { export(pages(book())) }
+        actions["Exporter la journée en PDF"] = { export((pages(day) + records.filter { it.second.optString("date") == day }.map { it.first }).distinct()) }
+        if (related.isNotEmpty()) actions["Exporter le dossier en PDF"] = { export(related.map { it.first }) }
+        val history = if (related.isEmpty()) records else related
+        if (history.isNotEmpty()) actions[if (related.isEmpty()) "Carnets enregistrés" else "Historique du dossier"] = {
+            val books = history.distinctBy { it.first.nameWithoutExtension.substringBefore("_p") }
+            AlertDialog.Builder(this).setTitle("Audiences").setItems(books.map {
+                it.second.optString("date") + "  " + it.second.optString("title")
+            }.toTypedArray()) { _, index ->
+                val (file, info) = books[index]
+                openBook(file.nameWithoutExtension.substringBefore("_p"), info.optString("title"), info.optString("date"))
+            }.show()
+        }
+        AlertDialog.Builder(this).setTitle("Notes").setItems(actions.keys.toTypedArray()) { _, index -> actions.values.elementAt(index)() }.show()
+    }
+    private fun export(files: List<File>) {
+        if (files.isEmpty()) { Toast.makeText(this, "Aucune page à exporter.", Toast.LENGTH_SHORT).show(); return }
+        pdfFiles = ArrayList(files.map { it.name })
+        pdfPicker.launch("Agenda-" + keyFormat.format(selectedDate.time) + ".pdf")
+    }
+    private fun setupNotebookLayout() {
+        val root = findViewById<LinearLayout>(R.id.rootLayout)
+        val toolbar = findViewById<View>(R.id.toolbarSection)
+        val canvas = findViewById<View>(R.id.canvasContainer)
+        val wide = boox && resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        root.removeAllViews()
+        root.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        calendarPane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val paper = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(calendarPane, if (wide) LinearLayout.LayoutParams(0, -1, 0.37f) else LinearLayout.LayoutParams(-1, 0, 0.49f))
+        root.addView(paper, if (wide) LinearLayout.LayoutParams(0, -1, 0.63f) else LinearLayout.LayoutParams(-1, 0, 0.51f))
+        val headerScroll = android.widget.HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = false }
+        headerScroll.addView(topHeaderBar)
+        calendarPane.addView(headerScroll, -1, -2)
+        val scroll = android.widget.ScrollView(this)
+        scroll.addView(calendarSection)
+        calendarPane.addView(scroll, -1, -1)
+        paper.addView(toolbar)
+        paper.addView(canvas)
+        findViewById<View>(R.id.btnPrevMonth).visibility = View.GONE
+        findViewById<View>(R.id.btnNextMonth).visibility = View.GONE
+        val bg = if (boox) Color.WHITE else Color.rgb(30,31,33)
+        val fg = if (boox) Color.BLACK else Color.WHITE
+        fun colors(v: View) {
+            if (v is TextView && v !is Button) v.setTextColor(fg)
+            if (v is ImageButton) v.setColorFilter(fg)
+            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) colors(v.getChildAt(i))
+        }
+        listOf(root, topHeaderBar, calendarSection, toolbar, calendarPane).forEach { it.setBackgroundColor(bg) }
+        colors(root)
+        if (!wide) {
+            val handle = View(this).apply { setBackgroundColor(if (boox) Color.GRAY else Color.DKGRAY); contentDescription = "Ajuster la hauteur de l’agenda" }
+            root.addView(handle, 1, LinearLayout.LayoutParams(-1, (10 * resources.displayMetrics.density).toInt()))
+            handle.setOnTouchListener { _, e ->
+                if (e.action == android.view.MotionEvent.ACTION_MOVE) {
+                    val location = IntArray(2)
+                    root.getLocationOnScreen(location)
+                    val fraction = ((e.rawY - location[1]) / root.height).coerceIn(0.18f, 0.8f)
+                    calendarPane.layoutParams = LinearLayout.LayoutParams(-1, 0, fraction)
+                    paper.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f - fraction)
+                }
+                true
+            }
+        }
+    }
+    private var startX = 0f
+    private var startY = 0f
+    private var onCalendar = false
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+        if (::calendarPane.isInitialized && e.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            val rect = android.graphics.Rect()
+            onCalendar = calendarSection.getGlobalVisibleRect(rect) && rect.contains(e.rawX.toInt(), e.rawY.toInt())
+            startX = e.rawX
+            startY = e.rawY
+        }
+        if (onCalendar && e.actionMasked == android.view.MotionEvent.ACTION_UP) {
+            val dx = e.rawX - startX
+            if (kotlin.math.abs(dx) > 42 * resources.displayMetrics.density && kotlin.math.abs(dx) > 1.5f * kotlin.math.abs(e.rawY - startY)) {
+                val cancel = android.view.MotionEvent.obtain(e)
+                cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(cancel)
+                cancel.recycle()
+                val step = if (dx < 0) 1 else -1
+                if (daily || boox) chooseDay((selectedDate.clone() as Calendar).apply { add(Calendar.DATE, step) })
+                else { displayedMonth.add(Calendar.MONTH, step); reloadMonthEvents(); renderAll() }
+                return true
+            }
+        }
+        return super.dispatchTouchEvent(e)
+    }
+    override fun onSaveInstanceState(state: Bundle) {
+        super.onSaveInstanceState(state)
+        state.putLong("selected", selectedDate.timeInMillis)
+        state.putLong("month", displayedMonth.timeInMillis)
+        state.putString("book", eventBook)
+        state.putString("title", bookTitle)
+        state.putString("bookDate", bookDate)
+        state.putBoolean("daily", daily)
+        state.putInt("page", page)
+        state.putStringArrayList("pdf", pdfFiles)
+    }
     private var isFullscreen = false
     private var isSyncingNow = false
     private lateinit var notesDir: File
@@ -216,9 +394,34 @@ class MainActivity : AppCompatActivity() {
         btnFullscreen = findViewById(R.id.btnFullscreen)
         handwritingView = findViewById(R.id.handwritingView)
 
+        setupNotebookLayout()
+        savedInstanceState?.let {
+            selectedDate.timeInMillis = it.getLong("selected", selectedDate.timeInMillis)
+            displayedMonth.timeInMillis = it.getLong("month", displayedMonth.timeInMillis)
+            eventBook = it.getString("book")
+            bookTitle = it.getString("title").orEmpty()
+            bookDate = it.getString("bookDate").orEmpty()
+            daily = it.getBoolean("daily")
+            page = it.getInt("page", 1)
+            pdfFiles = it.getStringArrayList("pdf") ?: arrayListOf()
+        }
+        handwritingView.onPageSwipe = { direction ->
+            val last = pages(book()).maxOfOrNull { pageNumber(it) } ?: 0
+            page = (page + direction).coerceIn(1, last + 1)
+            loadNoteForDate(selectedDate)
+            renderCalendarGrid()
+        }
+        tvSelectedDate.setOnClickListener { notebookMenu() }
+        tvMonthTitle.setOnClickListener { daily = !daily; renderAll() }
+        btnPen.setOnLongClickListener {
+            handwritingView.allowFingerInk = !handwritingView.allowFingerInk
+            Toast.makeText(this, if (handwritingView.allowFingerInk) "Écriture au doigt" else "Glissement pour tourner la page", Toast.LENGTH_SHORT).show()
+            true
+        }
         handwritingView.onContentChanged = {
+            dirty = true
             saveNoteForDate(selectedDate, recordBackup = false)
-            driveSyncManager.markDatePending(keyFormat.format(selectedDate.time))
+            driveSyncManager.markDatePending(pageKey())
             renderCalendarGrid()
             scheduleDebouncedDriveSync()
         }
@@ -278,7 +481,7 @@ class MainActivity : AppCompatActivity() {
         btnUndo.setOnClickListener {
             if (handwritingView.undo()) {
                 saveNoteForDate(selectedDate, recordBackup = true)
-                driveSyncManager.markDatePending(keyFormat.format(selectedDate.time))
+                driveSyncManager.markDatePending(pageKey())
                 renderCalendarGrid()
                 scheduleDebouncedDriveSync()
             }
@@ -458,7 +661,7 @@ class MainActivity : AppCompatActivity() {
 
             runOnUiThread {
                 isSyncingNow = false
-                if (report.success) {
+                if (report.success && !handwritingView.isDrawing) {
                     loadNoteForDate(selectedDate)
                     renderCalendarGrid()
                 }
@@ -493,7 +696,7 @@ class MainActivity : AppCompatActivity() {
     private fun showSyncAndSecurityDialog() {
         val account = GoogleSignIn.getLastSignedInAccount(this)
         val hasPass = cryptoManager.hasPassphraseConfigured()
-        val dateKey = keyFormat.format(selectedDate.time)
+        val dateKey = pageKey()
         val backups = cryptoManager.listBackupsForDate(dateKey)
 
         val options = arrayOf(
@@ -1008,6 +1211,7 @@ class MainActivity : AppCompatActivity() {
         saveNoteForDate(selectedDate, recordBackup = true)
         isFullscreen = !isFullscreen
         val visibility = if (isFullscreen) View.GONE else View.VISIBLE
+        calendarPane.visibility = visibility
         topHeaderBar.visibility = visibility
         calendarSection.visibility = visibility
     }
@@ -1037,6 +1241,9 @@ class MainActivity : AppCompatActivity() {
             if (it.isLowerCase()) it.titlecase(frenchLocale) else it.toString()
         }
 
+        tvSelectedDate.text = (bookTitle.ifBlank { rawSelected }) + "  ·  p. " + page + "  ⋮"
+        calendarGrid.visibility = if (daily && !boox) View.GONE else View.VISIBLE
+        (calendarGrid.parent as android.view.ViewGroup).getChildAt(0).visibility = calendarGrid.visibility
         calendarGrid.removeAllViews()
 
         val firstOfMonth = (displayedMonth.clone() as Calendar).apply {
@@ -1097,14 +1304,12 @@ class MainActivity : AppCompatActivity() {
                             setColor(Color.parseColor("#E3F2FD"))
                             setStroke((1.5f * dp).toInt(), Color.parseColor("#1976D2"))
                         }
-                        else -> setColor(Color.parseColor("#FAFAFA"))
+                        else -> setColor(if (boox) Color.WHITE else Color.rgb(42,43,46))
                     }
                 }
                 setOnClickListener {
                     saveNoteForDate(selectedDate, recordBackup = true)
-                    selectedDate = cellCal.clone() as Calendar
-                    loadNoteForDate(selectedDate)
-                    renderAll()
+                    chooseDay(cellCal)
                 }
             }
 
@@ -1116,7 +1321,7 @@ class MainActivity : AppCompatActivity() {
                     when {
                         isSelected -> Color.WHITE
                         isToday -> Color.parseColor("#0D47A1")
-                        else -> Color.parseColor("#222222")
+                        else -> if (boox) Color.BLACK else Color.WHITE
                     }
                 )
             }
@@ -1207,11 +1412,14 @@ class MainActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 6f * dp
-                    setColor(Color.parseColor("#F7F9FC"))
+                    setColor(if (boox) Color.WHITE else Color.rgb(43,45,49))
                 }
                 setOnClickListener {
-                    showEventDetailsDialog(ev)
+                    val key = runCatching { eventKey(ev) }.getOrNull()
+                    if (key != null) openBook(key, ev.title, keyFormat.format(selectedDate.time))
+                    else Toast.makeText(this@MainActivity, "L’événement attend son identifiant de synchronisation.", Toast.LENGTH_SHORT).show()
                 }
+                setOnLongClickListener { showEventDetailsDialog(ev); true }
             }
 
             val bar = View(this).apply {
@@ -1226,7 +1434,7 @@ class MainActivity : AppCompatActivity() {
                 text = "$timeLabel • ${ev.title}" + if (ev.location.isNotBlank()) " (${ev.location})" else ""
                 textSize = 12f
                 maxLines = 1
-                setTextColor(Color.parseColor("#111111"))
+                setTextColor(if (boox) Color.BLACK else Color.WHITE)
             }
 
             row.addView(bar)
@@ -1236,12 +1444,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun noteFileFor(cal: Calendar): File {
-        val dateKey = keyFormat.format(cal.time)
+        val dateKey = pageKey(cal)
         return File(notesDir, "$dateKey.json")
     }
 
     private fun hasSavedNote(cal: Calendar): Boolean {
-        val file = noteFileFor(cal)
+        val file = File(notesDir, keyFormat.format(cal.time) + ".json")
         if (!file.exists()) return false
         val content = try {
             file.readText()
@@ -1252,23 +1460,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveNoteForDate(cal: Calendar, recordBackup: Boolean) {
-        val dateKey = keyFormat.format(cal.time)
-        val rawJson = handwritingView.toJson()
-        val normalized = cryptoManager.normalizeNoteJson(rawJson, dateKey, "device")
+        if (!dirty) return
+        val key = pageKey(cal)
         val file = noteFileFor(cal)
-        try {
-            if (recordBackup && file.exists()) {
-                val previous = file.readText()
-                if (previous != normalized) {
-                    cryptoManager.saveBackupSnapshot(dateKey, previous, "local")
-                }
-            }
-            if (cryptoManager.isNoteEmpty(normalized)) {
-                if (file.exists()) file.delete()
-            } else {
-                file.writeText(normalized)
-            }
-        } catch (_: Exception) {
+        val raw = org.json.JSONObject(handwritingView.toJson())
+        if (eventBook != null) raw.put("context", org.json.JSONObject().put("title", bookTitle).put("date", bookDate).put("ts", System.currentTimeMillis()))
+        synchronized(notesDir) {
+            val previous = file.takeIf { it.exists() }?.readText()
+            val merged = cryptoManager.mergeNotes(previous, raw.toString(), key)
+            if (previous != null && recordBackup) cryptoManager.saveBackupSnapshot(key, previous, "local")
+            writePage(file, merged)
+            dirty = false
         }
     }
 

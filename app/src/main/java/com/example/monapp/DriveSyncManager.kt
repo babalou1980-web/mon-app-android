@@ -34,7 +34,12 @@ class DriveSyncManager(
 ) {
 
     private val prefs = context.getSharedPreferences("leo_agenda_sync", Context.MODE_PRIVATE)
-    private val dateKeyRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+    private val dateKeyRegex = Regex("""(?:\d{4}-\d{2}-\d{2}|ev-[a-f0-9]{64})(?:_p[1-9]\d*)?""")
+    private val replica: String by lazy {
+        prefs.getString("replica", null) ?: java.util.UUID.randomUUID().toString().also {
+            check(prefs.edit().putString("replica", it).commit())
+        }
+    }
 
     fun isNetworkAvailable(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -154,55 +159,31 @@ class DriveSyncManager(
             var processed = 0
 
             for (dateKey in allDateKeys) {
-                val localFile = localFiles[dateKey]
-                val localRaw = if (localFile != null && localFile.exists()) {
-                    try {
-                        localFile.readText()
-                    } catch (_: Exception) {
-                        null
+                val target = File(notesDir, "$dateKey.json")
+                val remotes = remoteFiles[dateKey].orEmpty()
+                var remoteUnion: String? = null
+                var own: Pair<String, String>? = null
+                for ((name, id) in remotes) {
+                    val raw = cryptoManager.decryptNotePayload(downloadFileContent(accessToken, id))
+                    remoteUnion = cryptoManager.mergeNotes(remoteUnion, raw, dateKey)
+                    if (name == "note_${dateKey}~$replica.enc.json") own = id to raw
+                }
+                val merged = synchronized(notesDir) {
+                    val before = target.takeIf { it.exists() }?.readText()
+                    val result = cryptoManager.mergeNotes(before, remoteUnion, dateKey)
+                    if (result != before && !cryptoManager.isNoteEmpty(result)) {
+                        if (before != null) cryptoManager.saveBackupSnapshot(dateKey, before, "avant_sync")
+                        writePage(target, result)
                     }
-                } else {
-                    null
+                    result
                 }
-
-                val remoteFileId = remoteFiles[dateKey]
-                val remoteRaw = if (remoteFileId != null) {
-                    val encryptedEnvelope = downloadFileContent(accessToken, remoteFileId)
-                    cryptoManager.decryptNotePayload(encryptedEnvelope)
-                } else {
-                    null
+                if (!cryptoManager.isNoteEmpty(merged) && merged != remoteUnion && merged != own?.second) {
+                    upsertFileInFolder(accessToken, folderId, "note_${dateKey}~$replica.enc.json",
+                        own?.first, cryptoManager.encryptNotePayload(merged))
                 }
-
-                val mergedJson = cryptoManager.mergeNotes(localRaw, remoteRaw, dateKey)
-                val isEmpty = cryptoManager.isNoteEmpty(mergedJson)
-
-                // Sauvegarde locale avant mise à jour si différent
-                if (!localRaw.isNullOrBlank() && localRaw != mergedJson) {
-                    cryptoManager.saveBackupSnapshot(dateKey, localRaw, "avant_sync")
+                synchronized(notesDir) {
+                    if (target.exists() && target.readText() == merged) clearPendingDate(dateKey)
                 }
-
-                val targetLocal = File(notesDir, "$dateKey.json")
-                if (isEmpty) {
-                    if (targetLocal.exists()) {
-                        targetLocal.delete()
-                    }
-                } else {
-                    targetLocal.writeText(mergedJson)
-                }
-
-                if (mergedJson != remoteRaw) {
-                    val encryptedToUpload = cryptoManager.encryptNotePayload(mergedJson)
-                    val remoteFileName = "note_$dateKey.enc.json"
-                    upsertFileInFolder(
-                        accessToken = accessToken,
-                        folderId = folderId,
-                        fileName = remoteFileName,
-                        existingFileId = remoteFileId,
-                        content = encryptedToUpload
-                    )
-                }
-
-                clearPendingDate(dateKey)
                 processed++
             }
 
@@ -249,23 +230,24 @@ class DriveSyncManager(
         return if (arr.length() > 0) arr.getJSONObject(0).getString("id") else null
     }
 
-    private fun listNoteFilesInFolder(accessToken: String, folderId: String): Map<String, String> {
-        val q = "'$folderId' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false"
-        val url = "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&pageSize=200&fields=files(id,name)"
-        val conn = openJsonConnection(url, "GET", accessToken)
-        val arr = JSONObject(readResponse(conn)).optJSONArray("files") ?: JSONArray()
-        val result = mutableMapOf<String, String>()
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            val name = item.optString("name", "")
-            val id = item.optString("id", "")
-            if (name.startsWith("note_") && name.endsWith(".enc.json") && id.isNotBlank()) {
-                val dateKey = name.removePrefix("note_").removeSuffix(".enc.json")
-                if (dateKey.matches(dateKeyRegex)) {
-                    result[dateKey] = id
-                }
+    private fun listNoteFilesInFolder(accessToken: String, folderId: String): Map<String, List<Pair<String, String>>> {
+        val q = "'$folderId' in parents and trashed = false"
+        val base = "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&pageSize=200&fields=nextPageToken,files(id,name)"
+        val result = mutableMapOf<String, MutableList<Pair<String, String>>>()
+        var token = ""
+        do {
+            val url = if (token.isEmpty()) base else "$base&pageToken=${URLEncoder.encode(token, "UTF-8")}"
+            val response = JSONObject(readResponse(openJsonConnection(url, "GET", accessToken)))
+            val items = response.getJSONArray("files")
+            for (i in 0 until items.length()) {
+                val item = items.getJSONObject(i)
+                val name = item.getString("name")
+                if (!name.startsWith("note_") || !name.endsWith(".enc.json")) continue
+                val key = name.removePrefix("note_").removeSuffix(".enc.json").substringBefore('~')
+                if (key.matches(dateKeyRegex)) result.getOrPut(key) { mutableListOf() }.add(name to item.getString("id"))
             }
-        }
+            token = response.optString("nextPageToken")
+        } while (token.isNotEmpty())
         return result
     }
 
@@ -376,4 +358,10 @@ class DriveSyncManager(
         private const val KEY_LAST_ERROR = "last_error"
         private const val KEY_PENDING_DATES = "pending_dates"
     }
+}
+
+internal fun writePage(file: File, contents: String) {
+    val temp = File(file.parentFile, file.name + ".tmp")
+    temp.writeText(contents)
+    android.system.Os.rename(temp.path, file.path)
 }

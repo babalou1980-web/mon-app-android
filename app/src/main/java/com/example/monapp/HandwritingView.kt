@@ -29,9 +29,19 @@ class HandwritingView @JvmOverloads constructor(
         val ts: Long = System.currentTimeMillis(),
         val color: Int = Color.BLACK,
         val width: Float = 5f,
-        val points: MutableList<PointF> = mutableListOf()
+        val points: MutableList<PointF> = mutableListOf(),
+        val pressures: MutableList<Float> = mutableListOf()
     )
 
+    var onPageSwipe: ((Int) -> Unit)? = null
+    var allowFingerInk = false
+    val isDrawing get() = activePointerId != MotionEvent.INVALID_POINTER_ID
+    private var fingerX = 0f
+    private var fingerY = 0f
+    private var fingerGesture = false
+    private var pressure = 1f
+    private val zoom get() = minOf(width / 1000f, height / 1400f).coerceAtLeast(0.001f)
+    private val leftMargin get() = (width - 1000f * zoom) / 2
     var currentTool: Tool = Tool.PEN
     var penColor: Int = Color.BLACK
     var penWidth: Float = 5f
@@ -102,6 +112,7 @@ class HandwritingView @JvmOverloads constructor(
                 put("color", stroke.color)
                 put("width", stroke.width.toDouble())
                 put("points", ptsArray)
+                put("pressure", JSONArray(stroke.pressures))
             })
         }
 
@@ -166,7 +177,7 @@ class HandwritingView @JvmOverloads constructor(
                             }
                         }
                         if (ptsList.isNotEmpty()) {
-                            strokes.add(StrokeData(id = id, ts = ts, color = color, width = width, points = ptsList))
+                            strokes.add(StrokeData(id = id, ts = ts, color = color, width = width, points = ptsList, pressures = MutableList(ptsList.size) { strokeObj.optJSONArray("pressure")?.optDouble(it, 1.0)?.toFloat() ?: 1f }))
                         }
                     }
                 }
@@ -180,10 +191,13 @@ class HandwritingView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawColor(Color.WHITE)
-        val spacing = 30f * resources.displayMetrics.density
+        canvas.translate(leftMargin, 0f)
+        canvas.scale(zoom, zoom)
+        canvas.clipRect(0f, 0f, 1000f, 1400f)
+        val spacing = 38f
         var lineY = spacing
-        while (lineY < height) {
-            canvas.drawLine(0f, lineY, width.toFloat(), lineY, rulePaint)
+        while (lineY < 1400f) {
+            canvas.drawLine(0f, lineY, 1000f, lineY, rulePaint)
             lineY += spacing
         }
         for (stroke in strokes) {
@@ -209,6 +223,15 @@ class HandwritingView @JvmOverloads constructor(
             return
         }
 
+        if (stroke.pressures.isNotEmpty()) {
+            for (i in 1 until stroke.points.size) {
+                val a = stroke.points[i - 1]
+                val b = stroke.points[i]
+                strokePaint.strokeWidth = stroke.width * stroke.pressures.getOrElse(i) { 1f }.coerceIn(0.25f, 1.5f)
+                canvas.drawLine(a.x, a.y, b.x, b.y, strokePaint)
+            }
+            return
+        }
         val path = Path()
         path.moveTo(stroke.points[0].x, stroke.points[0].y)
         for (i in 1 until stroke.points.size) {
@@ -222,13 +245,30 @@ class HandwritingView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val actionIndex = event.actionIndex
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            fingerGesture = !allowFingerInk && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+            fingerX = event.x
+            fingerY = event.y
+        }
+        if (fingerGesture && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
+            event.getToolType(actionIndex) == MotionEvent.TOOL_TYPE_STYLUS) fingerGesture = false
+        if (fingerGesture) {
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                val dx = event.x - fingerX
+                if (kotlin.math.abs(dx) > 42 * resources.displayMetrics.density &&
+                    kotlin.math.abs(dx) > kotlin.math.abs(event.y - fingerY) * 1.5f) onPageSwipe?.invoke(if (dx < 0) 1 else -1)
+            }
+            return true
+        }
+        pressure = event.getPressure(actionIndex)
         val pointerId = event.getPointerId(actionIndex)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 activePointerId = pointerId
-                val x = event.getX(actionIndex)
-                val y = event.getY(actionIndex)
+                val x = (event.getX(actionIndex) - leftMargin) / zoom
+                val y = event.getY(actionIndex) / zoom
+                if (x !in 0f..1000f || y !in 0f..1400f) { activePointerId = MotionEvent.INVALID_POINTER_ID; return true }
                 handlePointerDown(x, y)
                 return true
             }
@@ -236,8 +276,8 @@ class HandwritingView @JvmOverloads constructor(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
                     activePointerId = pointerId
-                    val x = event.getX(actionIndex)
-                    val y = event.getY(actionIndex)
+                    val x = (event.getX(actionIndex) - leftMargin) / zoom
+                    val y = event.getY(actionIndex) / zoom
                     handlePointerDown(x, y)
                 }
                 return true
@@ -248,10 +288,10 @@ class HandwritingView @JvmOverloads constructor(
                 val idx = event.findPointerIndex(activePointerId)
                 if (idx < 0) return false
                 for (h in 0 until event.historySize) {
-                    handlePointerMove(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h))
+                    handlePointerMove((event.getHistoricalX(idx, h) - leftMargin) / zoom, event.getHistoricalY(idx, h) / zoom)
                 }
-                val x = event.getX(idx)
-                val y = event.getY(idx)
+                val x = (event.getX(idx) - leftMargin) / zoom
+                val y = event.getY(idx) / zoom
                 handlePointerMove(x, y)
                 return true
             }
@@ -283,7 +323,7 @@ class HandwritingView @JvmOverloads constructor(
                     ts = System.currentTimeMillis(),
                     color = penColor,
                     width = penWidth,
-                    points = mutableListOf(PointF(x, y))
+                    points = mutableListOf(PointF(x, y)), pressures = mutableListOf(pressure)
                 )
                 invalidate()
             }
@@ -305,6 +345,7 @@ class HandwritingView @JvmOverloads constructor(
                 val last = stroke.points.lastOrNull()
                 if (last == null || hypot((x - last.x).toDouble(), (y - last.y).toDouble()) >= 0.5) {
                     stroke.points.add(PointF(x, y))
+                    stroke.pressures.add(pressure)
                     postInvalidateOnAnimation()
                 }
             }
