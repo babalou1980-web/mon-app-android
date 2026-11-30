@@ -1,5 +1,7 @@
 package com.example.monapp
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -30,9 +32,12 @@ data class SyncReport(
 class DriveSyncManager(
     private val context: Context,
     private val notesDir: File,
-    private val cryptoManager: CryptoNoteManager
+    private val cryptoManager: CryptoNoteManager,
+    private val apiHost: String = "https://www.googleapis.com",
+    private val networkCheck: (() -> Boolean)? = null
 ) {
 
+    private val http = okhttp3.OkHttpClient()
     private val prefs = context.getSharedPreferences("leo_agenda_sync", Context.MODE_PRIVATE)
     private val dateKeyRegex = Regex("""(?:\d{4}-\d{2}-\d{2}|ev-[a-f0-9]{64})(?:_p[1-9]\d*)?""")
     private val replica: String by lazy {
@@ -42,6 +47,7 @@ class DriveSyncManager(
     }
 
     fun isNetworkAvailable(): Boolean {
+        networkCheck?.let { return it() }
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
@@ -207,7 +213,7 @@ class DriveSyncManager(
             put("mimeType", "application/vnd.google-apps.folder")
         }.toString()
 
-        val conn = openJsonConnection("https://www.googleapis.com/drive/v3/files", "POST", accessToken)
+        val conn = openJsonConnection("$apiHost/drive/v3/files", "POST", accessToken)
         writeBody(conn, body)
         val resp = readResponse(conn)
         return JSONObject(resp).getString("id")
@@ -216,7 +222,7 @@ class DriveSyncManager(
     private fun findFolderId(accessToken: String, folderName: String): String? {
         val escapedName = folderName.replace("'", "\\'")
         val q = "name = '$escapedName' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
-        val url = "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&fields=files(id,name)"
+        val url = "$apiHost/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&fields=files(id,name)"
         val conn = openJsonConnection(url, "GET", accessToken)
         val arr = JSONObject(readResponse(conn)).optJSONArray("files") ?: JSONArray()
         return if (arr.length() > 0) arr.getJSONObject(0).getString("id") else null
@@ -225,7 +231,7 @@ class DriveSyncManager(
     private fun findFileIdInFolder(accessToken: String, folderId: String, fileName: String): String? {
         val escapedName = fileName.replace("'", "\\'")
         val q = "name = '$escapedName' and '$folderId' in parents and trashed = false"
-        val url = "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&fields=files(id,name)"
+        val url = "$apiHost/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&spaces=drive&fields=files(id,name)"
         val conn = openJsonConnection(url, "GET", accessToken)
         val arr = JSONObject(readResponse(conn)).optJSONArray("files") ?: JSONArray()
         return if (arr.length() > 0) arr.getJSONObject(0).getString("id") else null
@@ -233,7 +239,7 @@ class DriveSyncManager(
 
     private fun listNoteFilesInFolder(accessToken: String, folderId: String): Map<String, List<Pair<String, String>>> {
         val q = "'$folderId' in parents and trashed = false"
-        val base = "https://www.googleapis.com/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&pageSize=200&fields=nextPageToken,files(id,name)"
+        val base = "$apiHost/drive/v3/files?q=${URLEncoder.encode(q, "UTF-8")}&pageSize=200&fields=nextPageToken,files(id,name)"
         val result = mutableMapOf<String, MutableList<Pair<String, String>>>()
         var token = ""
         do {
@@ -253,7 +259,7 @@ class DriveSyncManager(
     }
 
     private fun downloadFileContent(accessToken: String, fileId: String): String {
-        val url = "https://www.googleapis.com/drive/v3/files/$fileId?alt=media"
+        val url = "$apiHost/drive/v3/files/$fileId?alt=media"
         val conn = openJsonConnection(url, "GET", accessToken)
         return readResponse(conn)
     }
@@ -272,24 +278,20 @@ class DriveSyncManager(
             }.toString()
             createMultipartFile(accessToken, metaJson, content)
         } else {
-            val url = "https://www.googleapis.com/upload/drive/v3/files/$existingFileId?uploadType=media"
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "PATCH"
-                doOutput = true
-                connectTimeout = 15_000
-                readTimeout = 15_000
-                setRequestProperty("Authorization", "Bearer $accessToken")
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            val url = "$apiHost/upload/drive/v3/files/$existingFileId?uploadType=media"
+            val request = okhttp3.Request.Builder().url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .patch(content.toRequestBody("application/json; charset=UTF-8".toMediaType())).build()
+            http.newCall(request).execute().use { response ->
+                check(response.isSuccessful) { "HTTP ${response.code} lors de la mise à jour Drive." }
             }
-            writeBody(conn, content)
-            readResponse(conn)
             existingFileId
         }
     }
 
     private fun createMultipartFile(accessToken: String, metadataJson: String, mediaContent: String): String {
         val boundary = "BoundaryAgendaBab${System.currentTimeMillis()}"
-        val url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart"
+        val url = "$apiHost/upload/drive/v3/files?uploadType=multipart"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
