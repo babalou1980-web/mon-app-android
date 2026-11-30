@@ -2,11 +2,16 @@ package com.example.monapp
 
 import android.Manifest
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,10 +31,18 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount
+import com.google.android.gms.auth.api.signin.GoogleSignInClient
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Scope
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -38,6 +51,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvMonthTitle: TextView
     private lateinit var calendarGrid: GridLayout
     private lateinit var dayEventsContainer: LinearLayout
+    private lateinit var tvSyncStatus: TextView
+    private lateinit var tvSyncError: TextView
     private lateinit var tvSelectedDate: TextView
     private lateinit var btnPen: Button
     private lateinit var btnEraser: Button
@@ -46,6 +61,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var handwritingView: HandwritingView
 
     private lateinit var calendarRepository: CalendarRepository
+    private lateinit var cryptoManager: CryptoNoteManager
+    private lateinit var driveSyncManager: DriveSyncManager
+    private lateinit var googleSignInClient: GoogleSignInClient
+
     private var availableCalendars: List<CalendarInfo> = emptyList()
     private val selectedCalendarIds = mutableSetOf<Long>()
     private var monthEvents: List<CalendarEventItem> = emptyList()
@@ -61,23 +80,62 @@ class MainActivity : AppCompatActivity() {
     private lateinit var todayDate: Calendar
 
     private var isFullscreen = false
+    private var isSyncingNow = false
     private lateinit var notesDir: File
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val bgExecutor = Executors.newSingleThreadExecutor()
     private var pendingActionAfterPermission: (() -> Unit)? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallbackRegistered = false
 
     private val calendarObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
             super.onChange(selfChange)
-            mainHandler.removeCallbacks(refreshRunnable)
-            mainHandler.postDelayed(refreshRunnable, 350L)
+            mainHandler.removeCallbacks(refreshCalendarRunnable)
+            mainHandler.postDelayed(refreshCalendarRunnable, 350L)
         }
     }
 
-    private val refreshRunnable = Runnable {
+    private val refreshCalendarRunnable = Runnable {
         if (hasCalendarPermissions()) {
             reloadCalendarsAndEvents(keepExistingSelection = true)
             renderAll()
+        }
+    }
+
+    private val debouncedNoteSyncRunnable = Runnable {
+        triggerDriveSync(interactiveAuth = false, showToast = false)
+    }
+
+    private val periodicSyncRunnable = object : Runnable {
+        override fun run() {
+            if (!isFinishing && !isDestroyed && !isSyncingNow) {
+                val account = GoogleSignIn.getLastSignedInAccount(this@MainActivity)
+                if (account != null && cryptoManager.hasPassphraseConfigured() && driveSyncManager.isNetworkAvailable()) {
+                    triggerDriveSync(interactiveAuth = false, showToast = false)
+                }
+            }
+            mainHandler.postDelayed(this, 12_000L)
+        }
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed) {
+                    updateSyncStatusUi()
+                    triggerDriveSync(interactiveAuth = false, showToast = false)
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed) {
+                    updateSyncStatusUi()
+                }
+            }
         }
     }
 
@@ -102,6 +160,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val signInLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+        try {
+            val account = task.getResult(ApiException::class.java)
+            if (account != null) {
+                onGoogleAccountReady(account)
+            } else {
+                driveSyncManager.recordError("Connexion Google annulée ou incomplète.")
+                updateSyncStatusUi()
+            }
+        } catch (e: ApiException) {
+            driveSyncManager.recordError("Échec connexion Google (code ${e.statusCode}). Vérifiez la config OAuth SHA-1.")
+            updateSyncStatusUi()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -110,6 +186,14 @@ class MainActivity : AppCompatActivity() {
             if (!exists()) mkdirs()
         }
         calendarRepository = CalendarRepository(this)
+        cryptoManager = CryptoNoteManager(this)
+        driveSyncManager = DriveSyncManager(this, notesDir, cryptoManager)
+
+        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            .requestEmail()
+            .requestScopes(Scope(DRIVE_FILE_SCOPE))
+            .build()
+        googleSignInClient = GoogleSignIn.getClient(this, gso)
 
         todayDate = Calendar.getInstance().apply { normalizeDay() }
         selectedDate = (todayDate.clone() as Calendar)
@@ -123,6 +207,8 @@ class MainActivity : AppCompatActivity() {
         tvMonthTitle = findViewById(R.id.tvMonthTitle)
         calendarGrid = findViewById(R.id.calendarGrid)
         dayEventsContainer = findViewById(R.id.dayEventsContainer)
+        tvSyncStatus = findViewById(R.id.tvSyncStatus)
+        tvSyncError = findViewById(R.id.tvSyncError)
         tvSelectedDate = findViewById(R.id.tvSelectedDate)
         btnPen = findViewById(R.id.btnPen)
         btnEraser = findViewById(R.id.btnEraser)
@@ -131,19 +217,21 @@ class MainActivity : AppCompatActivity() {
         handwritingView = findViewById(R.id.handwritingView)
 
         handwritingView.onContentChanged = {
-            saveNoteForDate(selectedDate)
+            saveNoteForDate(selectedDate, recordBackup = false)
+            driveSyncManager.markDatePending(keyFormat.format(selectedDate.time))
             renderCalendarGrid()
+            scheduleDebouncedDriveSync()
         }
 
         findViewById<ImageButton>(R.id.btnPrevMonth).setOnClickListener {
-            saveNoteForDate(selectedDate)
+            saveNoteForDate(selectedDate, recordBackup = true)
             displayedMonth.add(Calendar.MONTH, -1)
             reloadMonthEvents()
             renderAll()
         }
 
         findViewById<ImageButton>(R.id.btnNextMonth).setOnClickListener {
-            saveNoteForDate(selectedDate)
+            saveNoteForDate(selectedDate, recordBackup = true)
             displayedMonth.add(Calendar.MONTH, 1)
             reloadMonthEvents()
             renderAll()
@@ -169,6 +257,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<Button>(R.id.btnSyncDrive).setOnClickListener {
+            triggerDriveSync(interactiveAuth = true, showToast = true)
+        }
+
+        findViewById<ImageButton>(R.id.btnSyncSettings).setOnClickListener {
+            showSyncAndSecurityDialog()
+        }
+
         btnPen.setOnClickListener {
             handwritingView.currentTool = HandwritingView.Tool.PEN
             updateToolButtons()
@@ -181,8 +277,10 @@ class MainActivity : AppCompatActivity() {
 
         btnUndo.setOnClickListener {
             if (handwritingView.undo()) {
-                saveNoteForDate(selectedDate)
+                saveNoteForDate(selectedDate, recordBackup = true)
+                driveSyncManager.markDatePending(keyFormat.format(selectedDate.time))
                 renderCalendarGrid()
+                scheduleDebouncedDriveSync()
             }
         }
 
@@ -192,6 +290,7 @@ class MainActivity : AppCompatActivity() {
 
         updateToolButtons()
         loadNoteForDate(selectedDate)
+        updateSyncStatusUi()
 
         if (hasCalendarPermissions()) {
             reloadCalendarsAndEvents(keepExistingSelection = false)
@@ -203,10 +302,17 @@ class MainActivity : AppCompatActivity() {
             }
             renderAll()
         }
+
+        // Synchronisation automatique à l'ouverture si déjà connecté et configuré
+        val existingAccount = GoogleSignIn.getLastSignedInAccount(this)
+        if (existingAccount != null && cryptoManager.hasPassphraseConfigured()) {
+            triggerDriveSync(interactiveAuth = false, showToast = false)
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        registerNetworkWatcher()
         if (hasCalendarPermissions()) {
             contentResolver.registerContentObserver(
                 CalendarContract.Events.CONTENT_URI,
@@ -216,15 +322,305 @@ class MainActivity : AppCompatActivity() {
             reloadCalendarsAndEvents(keepExistingSelection = true)
             renderAll()
         }
+        updateSyncStatusUi()
+        mainHandler.removeCallbacks(periodicSyncRunnable)
+        mainHandler.postDelayed(periodicSyncRunnable, 12_000L)
     }
 
     override fun onPause() {
         super.onPause()
-        saveNoteForDate(selectedDate)
+        mainHandler.removeCallbacks(periodicSyncRunnable)
+        mainHandler.removeCallbacks(debouncedNoteSyncRunnable)
+        saveNoteForDate(selectedDate, recordBackup = true)
         try {
             contentResolver.unregisterContentObserver(calendarObserver)
         } catch (_: Exception) {
         }
+        unregisterNetworkWatcher()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        bgExecutor.shutdownNow()
+    }
+
+    private fun registerNetworkWatcher() {
+        if (networkCallbackRegistered) return
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        connectivityManager = cm
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        try {
+            cm.registerNetworkCallback(req, networkCallback)
+            networkCallbackRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkWatcher() {
+        if (!networkCallbackRegistered) return
+        try {
+            connectivityManager?.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
+        networkCallbackRegistered = false
+    }
+
+    private fun scheduleDebouncedDriveSync() {
+        mainHandler.removeCallbacks(debouncedNoteSyncRunnable)
+        mainHandler.postDelayed(debouncedNoteSyncRunnable, 2_500L)
+    }
+
+    private fun onGoogleAccountReady(account: GoogleSignInAccount) {
+        val acct = account.account ?: return
+        bgExecutor.execute {
+            try {
+                val token = GoogleAuthUtil.getToken(this, acct, "oauth2:$DRIVE_FILE_SCOPE")
+                val meta = try {
+                    driveSyncManager.fetchVaultMeta(token)
+                } catch (_: Exception) {
+                    VaultRemoteMeta(null, null)
+                }
+
+                runOnUiThread {
+                    if (meta.saltB64 != null && meta.verifierBlob != null) {
+                        cryptoManager.setSaltBase64IfMissing(meta.saltB64)
+                        cryptoManager.setVerifierBlobIfMissing(meta.verifierBlob)
+                    }
+
+                    if (!cryptoManager.hasPassphraseConfigured()) {
+                        showPassphraseDialog(
+                            remoteSalt = meta.saltB64,
+                            remoteVerifier = meta.verifierBlob,
+                            onSuccess = {
+                                triggerDriveSync(interactiveAuth = false, showToast = true)
+                            }
+                        )
+                    } else {
+                        triggerDriveSync(interactiveAuth = false, showToast = true)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    driveSyncManager.recordError("Jeton OAuth Drive indisponible : ${e.message ?: "vérifiez Google Cloud Console"}")
+                    updateSyncStatusUi()
+                }
+            }
+        }
+    }
+
+    private fun triggerDriveSync(interactiveAuth: Boolean, showToast: Boolean) {
+        saveNoteForDate(selectedDate, recordBackup = false)
+        if (isSyncingNow) return
+
+        val account = GoogleSignIn.getLastSignedInAccount(this)
+        if (account == null) {
+            if (interactiveAuth) {
+                signInLauncher.launch(googleSignInClient.signInIntent)
+            } else {
+                updateSyncStatusUi()
+            }
+            return
+        }
+
+        if (!cryptoManager.hasPassphraseConfigured()) {
+            if (interactiveAuth) {
+                onGoogleAccountReady(account)
+            } else {
+                driveSyncManager.recordError("Phrase secrète de chiffrement requise dans les réglages.")
+                updateSyncStatusUi()
+            }
+            return
+        }
+
+        if (!driveSyncManager.isNetworkAvailable()) {
+            val msg = "Hors ligne : écriture locale active, synchronisation en attente du réseau."
+            driveSyncManager.recordError(msg)
+            updateSyncStatusUi()
+            if (showToast) Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val acct = account.account ?: return
+        isSyncingNow = true
+        tvSyncStatus.text = "Drive : Synchronisation en cours..."
+
+        bgExecutor.execute {
+            val report = try {
+                val token = GoogleAuthUtil.getToken(this, acct, "oauth2:$DRIVE_FILE_SCOPE")
+                driveSyncManager.syncNotesBidirectional(token)
+            } catch (e: Exception) {
+                val err = "Erreur authentification Drive : ${e.message ?: "échec jeton"}"
+                driveSyncManager.recordError(err)
+                SyncReport(false, err)
+            }
+
+            runOnUiThread {
+                isSyncingNow = false
+                if (report.success) {
+                    loadNoteForDate(selectedDate)
+                    renderCalendarGrid()
+                }
+                updateSyncStatusUi()
+                if (showToast) {
+                    Toast.makeText(this, report.message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun updateSyncStatusUi() {
+        val lastSync = driveSyncManager.getLastSyncFormatted()
+        val pendingSuffix = if (driveSyncManager.hasPendingLocalChanges()) " • modifs locales en attente" else ""
+        val accountEmail = GoogleSignIn.getLastSignedInAccount(this)?.email
+        val acctPart = if (!accountEmail.isNullOrBlank()) " ($accountEmail)" else ""
+        tvSyncStatus.text = "Drive$acctPart : $lastSync$pendingSuffix"
+
+        val err = driveSyncManager.getLastError()
+        if (!err.isNullOrBlank() && !driveSyncManager.hasPendingLocalChanges() || (!err.isNullOrBlank() && !driveSyncManager.isNetworkAvailable())) {
+            tvSyncError.visibility = View.VISIBLE
+            tvSyncError.text = err
+        } else if (!err.isNullOrBlank() && err.startsWith("Erreur")) {
+            tvSyncError.visibility = View.VISIBLE
+            tvSyncError.text = err
+        } else {
+            tvSyncError.visibility = View.GONE
+            tvSyncError.text = ""
+        }
+    }
+
+    private fun showSyncAndSecurityDialog() {
+        val account = GoogleSignIn.getLastSignedInAccount(this)
+        val hasPass = cryptoManager.hasPassphraseConfigured()
+        val dateKey = keyFormat.format(selectedDate.time)
+        val backups = cryptoManager.listBackupsForDate(dateKey)
+
+        val options = arrayOf(
+            if (account == null) "1. Connecter un compte Google (Drive)" else "1. Changer / reconnecter le compte Google (${account.email ?: "actif"})",
+            if (hasPass) "2. Modifier la phrase secrète de chiffrement AES-256" else "2. Configurer la phrase secrète de chiffrement AES-256",
+            "3. Restaurer une version précédente du $dateKey (${backups.size} sauvegarde(s))",
+            "4. Synchroniser maintenant"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("Agenda Bab — Drive & Chiffrement")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> signInLauncher.launch(googleSignInClient.signInIntent)
+                    1 -> {
+                        val existingAcct = GoogleSignIn.getLastSignedInAccount(this)
+                        if (existingAcct != null && driveSyncManager.isNetworkAvailable()) {
+                            onGoogleAccountReady(existingAcct)
+                        } else {
+                            showPassphraseDialog(
+                                remoteSalt = cryptoManager.getSaltBase64(),
+                                remoteVerifier = cryptoManager.getVerifierBlob(),
+                                onSuccess = {
+                                    triggerDriveSync(interactiveAuth = false, showToast = true)
+                                }
+                            )
+                        }
+                    }
+                    2 -> showRestoreBackupDialog(dateKey, backups)
+                    3 -> triggerDriveSync(interactiveAuth = true, showToast = true)
+                }
+            }
+            .setNegativeButton("Fermer", null)
+            .show()
+    }
+
+    private fun showPassphraseDialog(
+        remoteSalt: String?,
+        remoteVerifier: String?,
+        onSuccess: () -> Unit
+    ) {
+        val dp = resources.displayMetrics.density
+        val pad = (16 * dp).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (8 * dp).toInt(), pad, 0)
+        }
+
+        val info = TextView(this).apply {
+            text = if (remoteSalt != null && remoteVerifier != null) {
+                "Un coffre chiffré existe sur Drive. Entrez la même phrase secrète (min. 6 caractères) que sur l'autre appareil :"
+            } else {
+                "Définissez une phrase secrète (min. 6 caractères). Elle dérive localement une clé AES-256 sans jamais être stockée en clair sur Drive :"
+            }
+            textSize = 12f
+        }
+
+        val etPass = EditText(this).apply {
+            hint = "Phrase secrète partagée"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+
+        container.addView(info)
+        container.addView(etPass)
+
+        AlertDialog.Builder(this)
+            .setTitle("Clé de chiffrement AES-256-GCM")
+            .setView(container)
+            .setPositiveButton("Valider") { _, _ ->
+                val pass = etPass.text.toString()
+                if (pass.trim().length < 6) {
+                    Toast.makeText(this, "Phrase secrète trop courte (6 caractères minimum).", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+
+                if (remoteSalt != null && remoteVerifier != null) {
+                    val valid = cryptoManager.verifyPassphraseAgainstVerifier(pass, remoteVerifier, remoteSalt)
+                    if (!valid) {
+                        Toast.makeText(this, "Phrase secrète incorrecte pour ce coffre Drive.", Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
+                }
+
+                val ok = cryptoManager.configurePassphrase(
+                    passphrase = pass,
+                    existingSaltB64 = remoteSalt,
+                    existingVerifier = remoteVerifier
+                )
+                if (ok) {
+                    updateSyncStatusUi()
+                    Toast.makeText(this, "Clé AES-256-GCM enregistrée localement.", Toast.LENGTH_SHORT).show()
+                    onSuccess()
+                } else {
+                    Toast.makeText(this, "Impossible d'initialiser la clé.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    private fun showRestoreBackupDialog(dateKey: String, backups: List<BackupSnapshot>) {
+        if (backups.isEmpty()) {
+            Toast.makeText(this, "Aucune version sauvegardée pour le $dateKey.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val labels = backups.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Versions du $dateKey")
+            .setItems(labels) { _, which ->
+                val chosen = backups[which]
+                try {
+                    val restoredJson = chosen.file.readText()
+                    val currentJson = handwritingView.toJson()
+                    cryptoManager.saveBackupSnapshot(dateKey, currentJson, "avant_restauration")
+                    File(notesDir, "$dateKey.json").writeText(restoredJson)
+                    loadNoteForDate(selectedDate)
+                    driveSyncManager.markDatePending(dateKey)
+                    renderCalendarGrid()
+                    scheduleDebouncedDriveSync()
+                    Toast.makeText(this, "Version restaurée : ${chosen.label}", Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Erreur lors de la restauration.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
     }
 
     private fun hasCalendarPermissions(): Boolean {
@@ -609,7 +1005,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleFullscreen() {
-        saveNoteForDate(selectedDate)
+        saveNoteForDate(selectedDate, recordBackup = true)
         isFullscreen = !isFullscreen
         val visibility = if (isFullscreen) View.GONE else View.VISIBLE
         topHeaderBar.visibility = visibility
@@ -627,6 +1023,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderAll() {
         renderCalendarGrid()
         renderDayEvents()
+        updateSyncStatusUi()
     }
 
     private fun renderCalendarGrid() {
@@ -704,7 +1101,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 setOnClickListener {
-                    saveNoteForDate(selectedDate)
+                    saveNoteForDate(selectedDate, recordBackup = true)
                     selectedDate = cellCal.clone() as Calendar
                     loadNoteForDate(selectedDate)
                     renderAll()
@@ -854,14 +1251,22 @@ class MainActivity : AppCompatActivity() {
         return content.contains("\"points\":") && !content.contains("\"strokes\":[]")
     }
 
-    private fun saveNoteForDate(cal: Calendar) {
-        val json = handwritingView.toJson()
+    private fun saveNoteForDate(cal: Calendar, recordBackup: Boolean) {
+        val dateKey = keyFormat.format(cal.time)
+        val rawJson = handwritingView.toJson()
+        val normalized = cryptoManager.normalizeNoteJson(rawJson, dateKey, "device")
         val file = noteFileFor(cal)
         try {
-            if (json.contains("\"strokes\":[]")) {
+            if (recordBackup && file.exists()) {
+                val previous = file.readText()
+                if (previous != normalized) {
+                    cryptoManager.saveBackupSnapshot(dateKey, previous, "local")
+                }
+            }
+            if (cryptoManager.isNoteEmpty(normalized)) {
                 if (file.exists()) file.delete()
             } else {
-                file.writeText(json)
+                file.writeText(normalized)
             }
         } catch (_: Exception) {
         }
@@ -891,5 +1296,9 @@ class MainActivity : AppCompatActivity() {
     private fun isSameDay(a: Calendar, b: Calendar): Boolean {
         return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
             a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+    }
+
+    companion object {
+        private const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
     }
 }
