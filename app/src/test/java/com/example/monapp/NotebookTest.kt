@@ -38,14 +38,32 @@ class NotebookTest {
         assertEquals(merged, crypto.decryptNotePayload(crypto.encryptNotePayload(merged)))
     }
 
-    @Test fun booxPortraitContainsVisibleAgendaLinkAndKeepsToolbarInFullscreen() {
+    @Test @Config(qualifiers="w900dp-h1200dp-port")
+    fun booxPortraitFullscreen() = verifyBooxModes(android.widget.LinearLayout.VERTICAL)
+
+    @Test @Config(qualifiers="w1200dp-h900dp-land")
+    fun booxLandscapeFullscreen() = verifyBooxModes(android.widget.LinearLayout.HORIZONTAL)
+
+    private fun verifyBooxModes(direction:Int) {
         org.robolectric.shadows.ShadowBuild.setModel("TabX")
         val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
-        val activity=controller.get()
-        assertEquals("Lier l’agenda",activity.findViewById<android.widget.Button>(R.id.btnSelectCalendars).text)
-        assertTrue(activity.findViewById<HandwritingView>(R.id.handwritingView).booxPaper)
-        activity.findViewById<android.view.View>(R.id.btnFullscreen).performClick()
-        assertTrue(activity.findViewById<android.view.View>(R.id.toolbarSection).isShown)
+        fun root()=controller.get().findViewById<android.widget.LinearLayout>(R.id.rootLayout)
+        fun view(id:Int)=controller.get().findViewById<android.view.View>(id)
+        assertEquals(direction,root().orientation)
+        assertTrue(view(R.id.toolbarSection).isShown)
+        view(R.id.btnAgendaFullscreen).performClick()
+        assertFalse(view(R.id.toolbarSection).isShown)
+        assertTrue(view(R.id.calendarGrid).isShown)
+        controller.recreate()
+        assertFalse(view(R.id.toolbarSection).isShown)
+        view(R.id.btnAgendaFullscreen).performClick()
+        val matching=ArrayList<android.view.View>()
+        root().findViewsWithText(matching,"Agrandir la feuille",android.view.View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+        matching.single().performClick()
+        assertFalse(view(R.id.calendarGrid).isShown)
+        assertTrue(view(R.id.toolbarSection).isShown)
+        matching.single().performClick()
+        assertTrue(view(R.id.calendarGrid).isShown)
         controller.pause().stop().destroy()
     }
 
@@ -82,5 +100,7 @@ class NotebookTest {
         assertEquals(1, JSONObject(copy.toJson()).getJSONArray("strokes").length())
         assertTrue(copy.undo())
         assertEquals(1, JSONObject(copy.toJson()).getJSONArray("deletedIds").length())
+        assertTrue(copy.redo())
+        assertEquals(1,JSONObject(copy.toJson()).getJSONArray("strokes").length())
     }
 }

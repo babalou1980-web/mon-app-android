@@ -47,7 +47,7 @@ class HandwritingView @JvmOverloads constructor(
     private var initialOffset = 0f
     private val loop = mutableListOf<PointF>()
     private fun pressureOf(p: Float) = (1f + (p - 1f) * sensitivity).coerceIn(0.25f, 1.5f)
-    private val zoom get() = if (booxPaper) (width / 1000f).coerceAtLeast(.001f) else minOf(width / 1000f, height / 1400f).coerceAtLeast(0.001f)
+    private val zoom get() = if (booxPaper) (minOf(width.toFloat(), if(resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE) rootView.width*.63f else width.toFloat()) / 1000f).coerceAtLeast(.001f) else minOf(width / 1000f, height / 1400f).coerceAtLeast(0.001f)
     private val leftMargin get() = (width - 1000f * zoom) / 2
     var currentTool: Tool = Tool.PEN
     var penColor: Int = Color.BLACK
@@ -61,7 +61,7 @@ class HandwritingView @JvmOverloads constructor(
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
 
     private val rulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(215, 215, 215)
+        color = Color.rgb(224, 224, 224)
         strokeWidth = resources.displayMetrics.density
     }
 
@@ -134,30 +134,52 @@ class HandwritingView @JvmOverloads constructor(
         }
         if (value.isNotBlank() && additions.isEmpty()) return false
         val now = System.currentTimeMillis()
+        val before=strokes.toList()
         if (oldGroup != null) {
             strokes.filter { textGroup(it.id) == oldGroup }.forEach { deletedStrokesMap[it.id] = now }
             strokes.removeAll { textGroup(it.id) == oldGroup }
         }
         strokes.addAll(additions)
+        recordChange(before)
         invalidate()
         onContentChanged?.invoke()
         return true
     }
 
-    fun undo(): Boolean {
-        if (strokes.isEmpty()) return false
-        val removed = strokes.removeAt(strokes.size - 1)
-        textGroup(removed.id)?.let { group ->
-            strokes.filter { textGroup(it.id) == group }.forEach { deletedStrokesMap[it.id] = System.currentTimeMillis() }
-            strokes.removeAll { textGroup(it.id) == group }
+    private data class Change(val added:List<StrokeData>,val removed:List<StrokeData>)
+    private val undoStack=java.util.ArrayDeque<Change>()
+    private val redoStack=java.util.ArrayDeque<Change>()
+    private var beforeGesture:List<StrokeData>?=null
+    fun resetPageHistory(){undoStack.clear();redoStack.clear();beforeGesture=null;offset=0f}
+    private fun recordChange(before:List<StrokeData>){
+        val old=before.mapTo(HashSet()){it.id}
+        val current=strokes.mapTo(HashSet()){it.id}
+        val edit=Change(strokes.filter { it.id !in old },before.filter { it.id !in current })
+        if(edit.added.isEmpty() && edit.removed.isEmpty())return
+        if(undoStack.size==64)undoStack.removeFirst()
+        undoStack.addLast(edit);redoStack.clear()
+    }
+    private fun replay(remove:List<StrokeData>,restore:List<StrokeData>){
+        val ids=remove.mapTo(HashSet()){it.id}
+        strokes.removeAll { stroke->
+            if(stroke.id in ids){deletedStrokesMap[stroke.id]=maxOf(System.currentTimeMillis(),stroke.ts+1);true}else false
         }
-        deletedStrokesMap[removed.id] = maxOf(
-            deletedStrokesMap[removed.id] ?: 0L,
-            System.currentTimeMillis()
-        )
-        invalidate()
-        onContentChanged?.invoke()
-        return true
+        restore.forEach { stroke->
+            val newer=maxOf(System.currentTimeMillis(),(deletedStrokesMap[stroke.id]?:stroke.ts)+1)
+            strokes.add(stroke.copy(ts=newer));deletedStrokesMap.remove(stroke.id)
+        }
+        invalidate();onContentChanged?.invoke()
+    }
+    fun undo():Boolean{
+        val change=undoStack.pollLast() ?: strokes.lastOrNull()?.let { last->
+            val group=textGroup(last.id)
+            Change(if(group==null) listOf(last) else strokes.filter{textGroup(it.id)==group},emptyList())
+        } ?: return false
+        redoStack.addLast(change);replay(change.added,change.removed);return true
+    }
+    fun redo():Boolean{
+        val change=redoStack.pollLast() ?: return false
+        undoStack.addLast(change);replay(change.removed,change.added);return true
     }
 
     fun clearAll() {
@@ -166,7 +188,8 @@ class HandwritingView @JvmOverloads constructor(
         for (s in strokes) {
             deletedStrokesMap[s.id] = maxOf(deletedStrokesMap[s.id] ?: 0L, now)
         }
-        strokes.clear()
+        val before=strokes.toList()
+        strokes.clear();recordChange(before)
         invalidate()
         onContentChanged?.invoke()
     }
@@ -207,6 +230,7 @@ class HandwritingView @JvmOverloads constructor(
     }
 
     fun loadFromJson(jsonString: String?) {
+        val previous=strokes.associateBy { it.id }
         strokes.clear()
         deletedStrokesMap.clear()
         activeStroke = null
@@ -272,6 +296,7 @@ class HandwritingView @JvmOverloads constructor(
             }
         }
 
+        if(previous!=strokes.associateBy { it.id }){undoStack.clear();redoStack.clear()}
         invalidate()
     }
 
@@ -420,6 +445,7 @@ class HandwritingView @JvmOverloads constructor(
     }
 
     private fun handlePointerDown(x: Float, y: Float) {
+        beforeGesture=strokes.toList()
         when (currentTool) {
             Tool.LASSO -> { loop.clear(); loop.add(PointF(x,y)); invalidate() }
             Tool.PEN -> {
@@ -485,6 +511,7 @@ class HandwritingView @JvmOverloads constructor(
                 invalidate()
             }
         }
+        beforeGesture?.let {recordChange(it)};beforeGesture=null
     }
 
     private fun finishLasso() {

@@ -303,22 +303,10 @@ class MainActivity : AppCompatActivity() {
         listOf(root, topHeaderBar, calendarSection, toolbar, calendarPane).forEach { it.setBackgroundColor(bg) }
         colors(root)
         if (boox) {
-            val button = findViewById<Button>(R.id.btnSelectCalendars)
-            button.text = "Lier l’agenda"
-            (topHeaderBar as LinearLayout).apply { removeView(button); addView(button,0) }
-            handwritingView.booxPaper = true
-            handwritingView.ruleSpacing = getPreferences(0).getFloat("ruling",25f)
-            handwritingView.penWidth = getPreferences(0).getFloat("penWidth",4f)
-            handwritingView.sensitivity = getPreferences(0).getFloat("pressure",1f)
-            if (!wide) {
-                val events = findViewById<View>(R.id.dayEventsScroll)
-                (events.parent as android.view.ViewGroup).removeView(events)
-                calendarPane.removeView(scroll)
-                val body = LinearLayout(this)
-                body.addView(scroll, LinearLayout.LayoutParams(0,-1,2f))
-                body.addView(events, LinearLayout.LayoutParams(0,-1,1f))
-                calendarPane.addView(body,LinearLayout.LayoutParams(-1,0,1f))
-            }
+            findViewById<Button>(R.id.btnSelectCalendars).text="Lier l’agenda"
+            handwritingView.booxPaper=true
+            handwritingView.ruleSpacing=getPreferences(0).getFloat("ruling",22f)
+            buildBooxAgenda(scroll)
         } else if (foldWide) {
             val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -428,6 +416,7 @@ class MainActivity : AppCompatActivity() {
         state.putBoolean("daily", daily)
         state.putBoolean("monthOnly", monthOnly)
         state.putBoolean("notesVisible", notesVisible)
+        state.putBoolean("agendaExpanded",agendaFullscreen)
         state.putBoolean("notesExpanded", isFullscreen)
         state.putInt("page", page)
         state.putStringArrayList("pdf", pdfFiles)
@@ -533,12 +522,141 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this).setTitle("Stylo et papier").setView(box).setPositiveButton("Appliquer"){_,_->
             handwritingView.penWidth=1f+width.progress; handwritingView.sensitivity=pressure.progress/10f
             handwritingView.ruleSpacing=16f+ruling.progress
-            getPreferences(0).edit().putFloat("penWidth",handwritingView.penWidth).putFloat("pressure",handwritingView.sensitivity).putFloat("ruling",handwritingView.ruleSpacing).apply()
-            handwritingView.invalidate()
+            getPreferences(0).edit().putFloat("nibWidth$selectedNib",handwritingView.penWidth).putFloat("sensitivity$selectedNib",handwritingView.sensitivity).putFloat("ruling",handwritingView.ruleSpacing).apply()
+            handwritingView.invalidate();updateToolButtons()
         }.setNegativeButton("Annuler",null).show()
     }
 
-    private var booxExpand:Button?=null
+    private var selectedNib=0
+    private val nibLabels=mutableListOf<TextView>()
+    private val markers=mutableListOf<TextView>()
+    private lateinit var noteExpand:ImageButton
+    private lateinit var pageCount:TextView
+    private lateinit var booxBody:LinearLayout
+    private lateinit var monthScroll:View
+    private lateinit var dayPane:LinearLayout
+    private lateinit var dayCaption:TextView
+    private fun dp(value:Int)=(value*resources.displayMetrics.density+.5f).toInt()
+    private fun glyph(icon:Int, label:String, click:()->Unit)=ImageButton(this).apply {
+        setImageResource(icon);contentDescription=label;setBackgroundColor(Color.TRANSPARENT)
+        setPadding(dp(9),dp(9),dp(9),dp(9));setOnClickListener { click() }
+    }
+    private fun selectNib(index:Int, edit:Boolean){
+        val same=selectedNib==index && handwritingView.currentTool==HandwritingView.Tool.PEN
+        selectedNib=index
+        val prefs=getPreferences(0)
+        prefs.edit().putInt("selectedNib",index).apply()
+        handwritingView.currentTool=HandwritingView.Tool.PEN
+        handwritingView.penWidth=prefs.getFloat("nibWidth$index",if(index==0) prefs.getFloat("penWidth",5f) else 9f)
+        handwritingView.sensitivity=prefs.getFloat("sensitivity$index",prefs.getFloat("pressure",1f))
+        updateToolButtons()
+        if(edit && same) penSettings()
+    }
+    private fun agendaOptions(anchor:View){
+        val options=linkedMapOf<String,()->Unit>(
+            "Aujourd’hui" to {chooseDay(Calendar.getInstance().apply {normalizeDay()})},
+            "Ajouter un événement" to {findViewById<View>(R.id.btnAddEvent).performClick();Unit},
+            "Lier l’agenda" to {findViewById<View>(R.id.btnSelectCalendars).performClick();Unit},
+            "Synchroniser" to {triggerDriveSync(true,true)},
+            "Compte et chiffrement" to {showSyncAndSecurityDialog()}
+        )
+        android.widget.PopupMenu(this,anchor).apply {
+            options.keys.forEach {menu.add(it)}
+            menu.add("Drive · "+driveSyncManager.getLastSyncFormatted()).isEnabled=false
+            setOnMenuItemClickListener {options[it.title.toString()]?.invoke();true}
+        }.show()
+    }
+    private fun buildBooxAgenda(scroll:View){
+        val head=topHeaderBar as LinearLayout
+        for(i in 0 until head.childCount)head.getChildAt(i).visibility=View.GONE
+        tvMonthTitle.visibility=View.VISIBLE
+        head.layoutParams=android.widget.FrameLayout.LayoutParams(-1,-2)
+        val expand=findViewById<ImageButton>(R.id.btnAgendaFullscreen)
+        head.removeView(expand);head.addView(expand,LinearLayout.LayoutParams(dp(44),dp(44)))
+        expand.visibility=View.VISIBLE;expand.setImageResource(R.drawable.boox_expand)
+        val menu=glyph(R.drawable.boox_more,"Options de l’agenda"){}
+        menu.setOnClickListener {agendaOptions(menu)};head.addView(menu,dp(44),dp(44))
+        val events=findViewById<View>(R.id.dayEventsScroll)
+        (events.parent as android.view.ViewGroup).removeView(events)
+        dayPane=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL}
+        dayCaption=TextView(this).apply {setTextColor(Color.BLACK);setPadding(dp(6),dp(4),0,dp(4));setTypeface(null,Typeface.BOLD)}
+        dayPane.addView(dayCaption);dayPane.addView(events,LinearLayout.LayoutParams(-1,0,1f))
+        monthScroll=scroll;calendarPane.removeView(scroll);booxBody=LinearLayout(this)
+        booxBody.addView(scroll);booxBody.addView(dayPane)
+        calendarPane.addView(booxBody,LinearLayout.LayoutParams(-1,0,1f))
+        tvSyncStatus.visibility=View.GONE
+    }
+    private fun applyBooxLayout(){
+        val landscape=resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val stacked=landscape && !agendaFullscreen
+        booxBody.orientation=if(stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        monthScroll.layoutParams=if(stacked) LinearLayout.LayoutParams(-1,0,2f) else LinearLayout.LayoutParams(0,-1,2f)
+        dayPane.layoutParams=if(stacked) LinearLayout.LayoutParams(-1,0,1f) else LinearLayout.LayoutParams(0,-1,1f)
+        val paper=findViewById<View>(R.id.canvasContainer).parent as View
+        calendarPane.visibility=if(isFullscreen) View.GONE else View.VISIBLE
+        paper.visibility=if(agendaFullscreen) View.GONE else View.VISIBLE
+        val icon=findViewById<ImageButton>(R.id.btnAgendaFullscreen)
+        icon.setImageResource(if(agendaFullscreen) R.drawable.boox_reduce else R.drawable.boox_expand)
+        icon.contentDescription=if(agendaFullscreen) "Réduire l’agenda" else "Agrandir l’agenda"
+        if(::noteExpand.isInitialized){
+            noteExpand.setImageResource(if(isFullscreen) R.drawable.boox_reduce else R.drawable.boox_expand)
+            noteExpand.contentDescription=if(isFullscreen) "Réduire la feuille" else "Agrandir la feuille"
+        }
+        dayCaption.text=selectedDateFormat.format(selectedDate.time)
+    }
+    private fun booxNotesMenu(anchor:View){
+        android.widget.PopupMenu(this,anchor).apply {
+            listOf("Nouvelle page","Carnet et export PDF","Texte","Dictée","Doigt / page","Réglages du stylet").forEach {menu.add(it)}
+            setOnMenuItemClickListener {
+                when(it.title){
+                    "Nouvelle page"->{saveNoteForDate(selectedDate,true);page=(pages(book()).maxOfOrNull { f->pageNumber(f) }?:0)+1;loadNoteForDate(selectedDate);renderCalendarGrid()}
+                    "Carnet et export PDF"->notebookMenu()
+                    "Texte"->findViewById<View>(R.id.btnTypedText).performClick()
+                    "Dictée"->try{voice.launch(Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,"fr-CA")
+                    })}catch(_:android.content.ActivityNotFoundException){Toast.makeText(this@MainActivity,"Dictée indisponible",Toast.LENGTH_SHORT).show()}
+                    "Doigt / page"->{handwritingView.allowFingerInk=!handwritingView.allowFingerInk;Toast.makeText(this@MainActivity,if(handwritingView.allowFingerInk) "Écriture au doigt" else "Balayage des pages",Toast.LENGTH_SHORT).show()}
+                    else->penSettings()
+                };true
+            }
+        }.show()
+    }
+    private fun buildBooxPens(){
+        val row=findViewById<LinearLayout>(R.id.toolbarSection)
+        for(i in 0 until row.childCount)row.getChildAt(i).visibility=View.GONE
+        row.elevation=0f;row.setPadding(dp(4),0,dp(4),0)
+        tvSelectedDate.visibility=View.VISIBLE;tvSelectedDate.isSingleLine=true
+        tvSelectedDate.ellipsize=android.text.TextUtils.TruncateAt.END
+        tvSelectedDate.layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+        tvSelectedDate.setOnClickListener {booxNotesMenu(it)}
+        val icons=listOf(R.drawable.boox_nib,R.drawable.boox_broad,R.drawable.boox_erase,R.drawable.boox_lasso)
+        val names=listOf("Plume fine","Plume épaisse","Gomme","Gomme lasso")
+        val prefs=getPreferences(0)
+        for(index in icons.indices){
+            val col=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;contentDescription=names[index];isFocusable=true}
+            if(index<2){
+                val width=TextView(this).apply {textSize=10f;setTextColor(Color.BLACK);includeFontPadding=false}
+                nibLabels.add(width);col.addView(width)
+            }
+            val symbol=android.widget.ImageView(this).apply {setImageResource(icons[index])};col.addView(symbol,dp(21),dp(21))
+            val mark=TextView(this).apply {text="▲";textSize=7f;includeFontPadding=false;setTextColor(Color.BLACK)}
+            markers.add(mark);col.addView(mark)
+            row.addView(col,dp(44),dp(48))
+            col.setOnClickListener {
+                if(index<2)selectNib(index,true)
+                else {handwritingView.currentTool=if(index==2) HandwritingView.Tool.ERASER else HandwritingView.Tool.LASSO;updateToolButtons()}
+            }
+        }
+        row.addView(View(this).apply {setBackgroundColor(Color.LTGRAY)},dp(1),dp(22))
+        row.addView(glyph(R.drawable.boox_undo,"Annuler"){handwritingView.undo()},dp(44),dp(48))
+        row.addView(glyph(R.drawable.boox_redo,"Rétablir"){handwritingView.redo()},dp(44),dp(48))
+        pageCount=TextView(this).apply {gravity=Gravity.CENTER;setTextColor(Color.DKGRAY);setOnClickListener {booxNotesMenu(it)}}
+        row.addView(pageCount,-2,dp(48))
+        noteExpand=glyph(R.drawable.boox_expand,"Agrandir la feuille"){toggleFullscreen()};row.addView(noteExpand,dp(44),dp(48))
+        selectNib(prefs.getInt("selectedNib",0).coerceIn(0,1),false)
+    }
+
     private var consentOpen=false
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()){ result->
         consentOpen=false
@@ -618,6 +736,7 @@ class MainActivity : AppCompatActivity() {
             bookDate = it.getString("bookDate").orEmpty()
             daily = it.getBoolean("daily")
             if (pixelLayout) { monthOnly = it.getBoolean("monthOnly", true); notesVisible = it.getBoolean("notesVisible"); isFullscreen = it.getBoolean("notesExpanded") }
+            if(boox){isFullscreen=it.getBoolean("notesExpanded");agendaFullscreen=it.getBoolean("agendaExpanded") && !isFullscreen}
             page = it.getInt("page", 1)
             pdfFiles = it.getStringArrayList("pdf") ?: arrayListOf()
         }
@@ -755,38 +874,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        if (boox) {
-            val tools = findViewById<LinearLayout>(R.id.toolbarSection)
-            val host = tools.parent as LinearLayout
-            val pos = host.indexOfChild(tools)
-            host.removeView(tools)
-            tvSelectedDate.layoutParams=LinearLayout.LayoutParams(-2,-2)
-            tvSelectedDate.maxWidth=(180*resources.displayMetrics.density).toInt()
-            val strip = android.widget.HorizontalScrollView(this)
-            strip.addView(tools)
-            host.addView(strip,pos,LinearLayout.LayoutParams(-1,-2))
-            fun command(name:String, run:()->Unit): Button = Button(this).apply {
-                text=name; textSize=12f; isAllCaps=false; minWidth=0
-                setOnClickListener { run() }
-            }
-            fun tool(value:HandwritingView.Tool){handwritingView.currentTool=value;updateToolButtons()}
-            btnFullscreen.visibility=View.GONE
-            booxExpand=command("Plein écran"){toggleFullscreen()};tools.addView(booxExpand,0)
-            tools.removeView(btnPen); tools.addView(btnPen,1)
-            tools.removeView(btnEraser); tools.addView(btnEraser,2)
-            btnEraser.visibility=View.VISIBLE
-            btnEraser.setOnClickListener { tool(HandwritingView.Tool.ERASER) }
-            btnPen.setOnClickListener { tool(HandwritingView.Tool.PEN) }; btnPen.setOnLongClickListener(null)
-            tools.addView(command("Lasso"){tool(HandwritingView.Tool.LASSO)},3)
-            tools.addView(command("Réglages"){ penSettings() },4)
-            tools.addView(command("Dictée"){
-                try { voice.launch(Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,"fr-CA")
-                }) } catch (_:android.content.ActivityNotFoundException){Toast.makeText(this,"Dictée indisponible sur cette tablette.",Toast.LENGTH_SHORT).show()}
-            },5)
-
-        }
+        if(boox) buildBooxPens()
         btnUndo.setOnClickListener {
             if (handwritingView.undo()) {
                 saveNoteForDate(selectedDate, recordBackup = true)
@@ -1553,7 +1641,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleFullscreen() {
         saveNoteForDate(selectedDate, recordBackup = true)
         isFullscreen = !isFullscreen
-        if(boox) booxExpand?.text=if(isFullscreen) "Retour" else "Plein écran"
+        if(boox){agendaFullscreen=false;applyBooxLayout();return}
         if (pixelLayout && isFullscreen) notesVisible = true
         if (foldWide) { renderAll(); return }
         fullHandle?.visibility = if (isFullscreen) View.VISIBLE else View.GONE
@@ -1566,8 +1654,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateToolButtons() {
         if(boox){
-            btnPen.text=if(handwritingView.currentTool==HandwritingView.Tool.PEN) "✓ Stylo" else "Stylo"
-            btnEraser.text=if(handwritingView.currentTool==HandwritingView.Tool.ERASER) "✓ Gomme" else "Gomme"
+            val active=when(handwritingView.currentTool){HandwritingView.Tool.PEN->selectedNib;HandwritingView.Tool.ERASER->2;HandwritingView.Tool.LASSO->3}
+            markers.forEachIndexed {i,m->m.visibility=if(i==active) View.VISIBLE else View.INVISIBLE}
+            nibLabels.forEachIndexed {i,label->
+                val width=getPreferences(0).getFloat("nibWidth$i",if(i==0)getPreferences(0).getFloat("penWidth",5f) else 9f)
+                label.text=String.format(frenchLocale,"%.1f",width/10f)
+            }
             return
         }
         val isPen = handwritingView.currentTool == HandwritingView.Tool.PEN
@@ -1589,6 +1681,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderAll() {
+        if(boox) applyBooxLayout()
         if (foldWide) applyFoldLayout()
         else if (!boox) {
             if (pixelLayout) { calendarPane.visibility = if (isFullscreen) View.GONE else View.VISIBLE; topHeaderBar.visibility = calendarPane.visibility; calendarSection.visibility = calendarPane.visibility; fullHandle?.visibility = if (isFullscreen) View.VISIBLE else View.GONE }
@@ -1624,7 +1717,10 @@ class MainActivity : AppCompatActivity() {
             if (it.isLowerCase()) it.titlecase(frenchLocale) else it.toString()
         }
 
-        tvSelectedDate.text = (bookTitle.ifBlank { rawSelected }) + "  ·  p. " + page + "  ⋮"
+        if(boox && ::pageCount.isInitialized){
+            pageCount.text="  $page/${maxOf(page,pages(book()).maxOfOrNull {pageNumber(it)} ?: 1)}  "
+            tvSelectedDate.text=bookTitle.ifBlank { "Notes du "+rawSelected }
+        }else tvSelectedDate.text = (bookTitle.ifBlank { rawSelected }) + "  ·  p. " + page + "  ⋮"
         calendarGrid.visibility = if (daily && !boox && !pixelLayout) View.GONE else View.VISIBLE
         (calendarGrid.parent as android.view.ViewGroup).getChildAt(0).visibility = calendarGrid.visibility
         calendarGrid.removeAllViews()
@@ -1879,7 +1975,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var activePageKey:String?=null
     private fun loadNoteForDate(cal: Calendar) {
+        val key=pageKey(cal);if(activePageKey!=key){handwritingView.resetPageHistory();activePageKey=key}
         val file = noteFileFor(cal)
         if (file.exists()) {
             val content = try {
