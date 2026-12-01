@@ -132,8 +132,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun chooseDay(cal: Calendar) {
-        if (pixelLayout) monthOnly = false
         saveNoteForDate(selectedDate, recordBackup = true)
+        if (pixelLayout) {
+            monthOnly = false
+            if (notesVisible && !isFullscreen) notesVisible = false
+        }
         selectedDate = cal.clone() as Calendar
         displayedMonth = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
         reloadMonthEvents()
@@ -229,6 +232,7 @@ class MainActivity : AppCompatActivity() {
                     saveNoteForDate(selectedDate, recordBackup = true)
                     monthOnly = false
                     notesVisible = !notesVisible
+                    if (notesVisible && !isFullscreen) { resetPixelNoteTool(); updateToolButtons() }
                     if (!notesVisible && isFullscreen) toggleFullscreen()
                     renderAll()
                 }
@@ -383,7 +387,7 @@ class MainActivity : AppCompatActivity() {
                 cancel.action = android.view.MotionEvent.ACTION_CANCEL
                 super.dispatchTouchEvent(cancel); cancel.recycle()
                 saveNoteForDate(selectedDate, recordBackup = true)
-                if (dy < 0) { if (notesVisible && !isFullscreen) toggleFullscreen() else notesVisible = true }
+                if (dy < 0) { if (notesVisible && !isFullscreen) toggleFullscreen() else { notesVisible = true; resetPixelNoteTool(); updateToolButtons() } }
                 else if (isFullscreen) toggleFullscreen() else notesVisible = false
                 renderAll()
                 return true
@@ -592,6 +596,7 @@ class MainActivity : AppCompatActivity() {
             renderAll()
         }
         handwritingView.allowFingerInk = !boox
+        if (pixelLayout) resetPixelNoteTool()
         findViewById<Button>(R.id.btnFinger).setOnClickListener { anchor ->
             android.widget.PopupMenu(this, anchor).apply {
                 menu.add(0, 1, 0, "Doigt")
@@ -688,10 +693,13 @@ class MainActivity : AppCompatActivity() {
             android.widget.PopupMenu(this, anchor).apply {
                 menu.add(0, 1, 0, "Crayon")
                 menu.add(0, 2, 1, "Gomme")
+                if (pixelLayout) menu.add(0, 3, 2, "Neutre")
                 menu.setGroupCheckable(0, true, true)
-                menu.findItem(if (handwritingView.currentTool == HandwritingView.Tool.PEN) 1 else 2).isChecked = true
+                menu.findItem(if (handwritingView.neutralMode) 3 else if (handwritingView.currentTool == HandwritingView.Tool.PEN) 1 else 2).isChecked = true
                 setOnMenuItemClickListener { item ->
-                    handwritingView.currentTool = if (item.itemId == 1) HandwritingView.Tool.PEN else HandwritingView.Tool.ERASER
+                    handwritingView.neutralMode = item.itemId == 3
+                    handwritingView.currentTool = if (item.itemId == 2) HandwritingView.Tool.ERASER else HandwritingView.Tool.PEN
+                    if (pixelLayout && !handwritingView.neutralMode) handwritingView.allowFingerInk = true
                     updateToolButtons()
                     true
                 }
@@ -1460,7 +1468,11 @@ class MainActivity : AppCompatActivity() {
     private fun toggleFullscreen() {
         saveNoteForDate(selectedDate, recordBackup = true)
         isFullscreen = !isFullscreen
-        if (pixelLayout && isFullscreen) notesVisible = true
+        if (pixelLayout) {
+            if (isFullscreen) notesVisible = true
+            resetPixelNoteTool()
+            updateToolButtons()
+        }
         if (foldWide) { renderAll(); return }
         fullHandle?.visibility = if (isFullscreen) View.VISIBLE else View.GONE
         val visibility = if (isFullscreen) View.GONE else View.VISIBLE
@@ -1468,6 +1480,12 @@ class MainActivity : AppCompatActivity() {
         calendarPane.visibility = visibility
         topHeaderBar.visibility = visibility
         calendarSection.visibility = visibility
+    }
+
+    private fun resetPixelNoteTool() {
+        handwritingView.neutralMode = !isFullscreen
+        handwritingView.allowFingerInk = isFullscreen
+        handwritingView.currentTool = HandwritingView.Tool.PEN
     }
 
     private fun updateToolButtons() {
@@ -1478,10 +1496,10 @@ class MainActivity : AppCompatActivity() {
             button.setTextColor(if (active) Color.WHITE else Color.BLACK)
             button.isSelected = active
         }
-        btnPen.text = if (isPen) "Crayon ▾" else "Gomme ▾"
+        btnPen.text = if (handwritingView.neutralMode) "Neutre ▾" else if (isPen) "Crayon ▾" else "Gomme ▾"
         findViewById<Button>(R.id.btnFinger).text = if (handwritingView.allowFingerInk) "Doigt ▾" else "Page ▾"
         btnEraser.text = if (!isPen) "✓ Gomme" else "Gomme"
-        style(btnPen, true)
+        style(btnPen, !handwritingView.neutralMode)
         style(btnEraser, !isPen)
         style(findViewById(R.id.btnFinger), true)
         style(findViewById(R.id.btnTypedText), false)
@@ -1717,7 +1735,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     val key = stableKey
-                    if (key != null) { saveNoteForDate(selectedDate, recordBackup = true); if (pixelLayout) notesVisible = true; openBook(key, ev.title, keyFormat.format(selectedDate.time)) }
+                    if (key != null) { saveNoteForDate(selectedDate, recordBackup = true); if (pixelLayout) { notesVisible = true; resetPixelNoteTool(); updateToolButtons() }; openBook(key, ev.title, keyFormat.format(selectedDate.time)) }
                     else Toast.makeText(this@MainActivity, "L’événement attend son identifiant de synchronisation.", Toast.LENGTH_SHORT).show()
                 }
                 setOnLongClickListener { showEventDetailsDialog(ev); true }
