@@ -86,6 +86,12 @@ class MainActivity : AppCompatActivity() {
     private var dirty = false
     private var daily = false
     private val pixelLayout get() = android.os.Build.MODEL.contains("Pixel 10 Pro Fold", true)
+    private val foldWide get() = pixelLayout && resources.configuration.screenWidthDp >= 600
+    private var foldRight: LinearLayout? = null
+    private var foldBody: LinearLayout? = null
+    private var foldPaper: LinearLayout? = null
+    private var foldDay: LinearLayout? = null
+    private var foldDayTitle: TextView? = null
     private var notesVisible = false
     private var notesButton: Button? = null
     private var fullHandle: View? = null
@@ -265,7 +271,29 @@ class MainActivity : AppCompatActivity() {
         }
         listOf(root, topHeaderBar, calendarSection, toolbar, calendarPane).forEach { it.setBackgroundColor(bg) }
         colors(root)
-        if (!wide) {
+        if (foldWide) {
+            val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val day = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(8,8,8,8) }
+            val dayTitle = TextView(this).apply { setTextColor(Color.WHITE); textSize = 15f; setTypeface(null, Typeface.BOLD); setPadding(4,8,4,8) }
+            val dayScroll = findViewById<View>(R.id.dayEventsScroll)
+            (dayScroll.parent as android.view.ViewGroup).removeView(dayScroll)
+            day.addView(dayTitle, LinearLayout.LayoutParams(-1,-2))
+            day.addView(dayScroll, LinearLayout.LayoutParams(-1,0,1f))
+            calendarPane.removeView(headerScroll)
+            root.removeAllViews()
+            root.orientation = LinearLayout.VERTICAL
+            root.addView(headerScroll, LinearLayout.LayoutParams(-1,-2))
+            root.addView(body, LinearLayout.LayoutParams(-1,0,1f))
+            body.addView(calendarPane, LinearLayout.LayoutParams(0,-1,1f))
+            body.addView(right, LinearLayout.LayoutParams(0,-1,1f))
+            foldRight = right; foldBody = body; foldPaper = paper; foldDay = day; foldDayTitle = dayTitle
+            val toolScroll = android.widget.HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = false }
+            paper.removeView(toolbar)
+            toolScroll.addView(toolbar)
+            paper.addView(toolScroll, 1, LinearLayout.LayoutParams(-1,-2))
+            applyFoldLayout()
+        } else if (!wide) {
             val handle = View(this).apply { setBackgroundColor(if (boox) Color.GRAY else Color.DKGRAY); contentDescription = "Ajuster la hauteur de l’agenda" }
             root.addView(handle, 1, LinearLayout.LayoutParams(-1, (10 * resources.displayMetrics.density).toInt()))
             handle.setOnTouchListener { _, e ->
@@ -280,6 +308,28 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+    private fun applyFoldLayout() {
+        val right = foldRight ?: return
+        val paper = foldPaper ?: return
+        val day = foldDay ?: return
+        val section = calendarSection as LinearLayout
+        fun detach(view: View) { (view.parent as? android.view.ViewGroup)?.removeView(view) }
+        val expanded = isFullscreen && !agendaFullscreen
+        val showNotes = (notesVisible || expanded) && !agendaFullscreen
+        if ((day.parent == section) != expanded || paper.parent != right) {
+            detach(day); detach(paper)
+            if (expanded) section.addView(day, LinearLayout.LayoutParams(-1, (240 * resources.displayMetrics.density).toInt()))
+            else right.addView(day, LinearLayout.LayoutParams(-1,0,1f))
+            right.addView(paper, LinearLayout.LayoutParams(-1,0,1f))
+        }
+        paper.visibility = if (showNotes) View.VISIBLE else View.GONE
+        fullHandle?.visibility = if (expanded) View.VISIBLE else View.GONE
+        foldDayTitle?.text = selectedDateFormat.format(selectedDate.time)
+        calendarPane.visibility = View.VISIBLE
+        calendarSection.visibility = View.VISIBLE
+        topHeaderBar.visibility = View.VISIBLE
+    }
+
     private var startX = 0f
     private var startY = 0f
     private var onMonthGrid = false
@@ -287,7 +337,7 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
         if (::calendarPane.isInitialized && e.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
             val rect = android.graphics.Rect()
-            onCalendar = calendarPane.getGlobalVisibleRect(rect) && rect.contains(e.rawX.toInt(), e.rawY.toInt())
+            onCalendar = (calendarPane.getGlobalVisibleRect(rect) && rect.contains(e.rawX.toInt(), e.rawY.toInt())) || (foldDay?.let { it.getGlobalVisibleRect(rect) && rect.contains(e.rawX.toInt(), e.rawY.toInt()) } == true)
             onMonthGrid = calendarGrid.getGlobalVisibleRect(rect) && rect.contains(e.rawX.toInt(), e.rawY.toInt())
             startX = e.rawX
             startY = e.rawY
@@ -300,8 +350,8 @@ class MainActivity : AppCompatActivity() {
                 cancel.action = android.view.MotionEvent.ACTION_CANCEL
                 super.dispatchTouchEvent(cancel); cancel.recycle()
                 saveNoteForDate(selectedDate, recordBackup = true)
-                if (dy < 0) { if (notesVisible) toggleFullscreen() else notesVisible = true }
-                else notesVisible = false
+                if (dy < 0) { if (notesVisible && !isFullscreen) toggleFullscreen() else notesVisible = true }
+                else if (isFullscreen) toggleFullscreen() else notesVisible = false
                 renderAll()
                 return true
             }
@@ -326,6 +376,8 @@ class MainActivity : AppCompatActivity() {
         state.putString("title", bookTitle)
         state.putString("bookDate", bookDate)
         state.putBoolean("daily", daily)
+        state.putBoolean("notesVisible", notesVisible)
+        state.putBoolean("notesExpanded", isFullscreen)
         state.putInt("page", page)
         state.putStringArrayList("pdf", pdfFiles)
     }
@@ -475,6 +527,7 @@ class MainActivity : AppCompatActivity() {
             bookTitle = it.getString("title").orEmpty()
             bookDate = it.getString("bookDate").orEmpty()
             daily = it.getBoolean("daily")
+            if (pixelLayout) { notesVisible = it.getBoolean("notesVisible"); isFullscreen = it.getBoolean("notesExpanded") }
             page = it.getInt("page", 1)
             pdfFiles = it.getStringArrayList("pdf") ?: arrayListOf()
         }
@@ -1362,6 +1415,8 @@ class MainActivity : AppCompatActivity() {
     private fun toggleFullscreen() {
         saveNoteForDate(selectedDate, recordBackup = true)
         isFullscreen = !isFullscreen
+        if (pixelLayout && isFullscreen) notesVisible = true
+        if (foldWide) { renderAll(); return }
         fullHandle?.visibility = if (isFullscreen) View.VISIBLE else View.GONE
         val visibility = if (isFullscreen) View.GONE else View.VISIBLE
         if (!boox) findViewById<LinearLayout>(R.id.rootLayout).getChildAt(1).visibility = visibility
@@ -1390,7 +1445,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderAll() {
-        if (!boox) {
+        if (foldWide) applyFoldLayout()
+        else if (!boox) {
+            if (pixelLayout) { calendarPane.visibility = if (isFullscreen) View.GONE else View.VISIBLE; topHeaderBar.visibility = calendarPane.visibility; calendarSection.visibility = calendarPane.visibility; fullHandle?.visibility = if (isFullscreen) View.VISIBLE else View.GONE }
             val paper = findViewById<View>(R.id.canvasContainer).parent as View
             paper.visibility = if (!agendaFullscreen && (if (pixelLayout) notesVisible || isFullscreen else daily || isFullscreen)) View.VISIBLE else View.GONE
             val root = findViewById<LinearLayout>(R.id.rootLayout)
@@ -1435,7 +1492,7 @@ class MainActivity : AppCompatActivity() {
 
         val maxDaysInMonth = displayedMonth.getActualMaximum(Calendar.DAY_OF_MONTH)
         val dp = resources.displayMetrics.density
-        val cellHeightPx = ((if (pixelLayout) 110 else if (!boox && !daily) 88 else 44) * dp).toInt()
+        val cellHeightPx = ((if (foldWide) (if (isFullscreen) 52 else 85) else if (pixelLayout) 110 else if (!boox && !daily) 88 else 44) * dp).toInt()
 
         for (i in 0 until leadingEmptyCells) {
             val emptyView = View(this).apply {
@@ -1541,7 +1598,7 @@ class MainActivity : AppCompatActivity() {
 
             cellContainer.addView(tvDay)
             if (!pixelLayout) cellContainer.addView(indicatorsRow)
-            if (pixelLayout || (!boox && !daily)) for (item in dayEvs.take(if (pixelLayout) 5 else 2)) {
+            if (pixelLayout || (!boox && !daily)) for (item in dayEvs.take(if (foldWide && isFullscreen) 2 else if (foldWide) 4 else if (pixelLayout) 5 else 2)) {
                 val marked = pixelLayout && (runCatching { eventKey(item) }.getOrNull()?.let { hasInk(it) } == true)
                 val chipColor = item.color
                 val chip = TextView(this).apply {
