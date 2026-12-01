@@ -250,12 +250,12 @@ class MainActivity : AppCompatActivity() {
                 button.backgroundTintList = null
                 val ripple = android.util.TypedValue()
                 theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)
-                button.setBackgroundResource(ripple.resourceId)
+                if (ripple.resourceId != 0) button.setBackgroundResource(ripple.resourceId) else button.setBackgroundColor(Color.TRANSPARENT)
                 button.layoutParams = LinearLayout.LayoutParams(size,size)
             }
-            compact(findViewById(R.id.btnSelectCalendars), "☰", "Calendriers")
-            compact(findViewById(R.id.btnAddEvent), "+", "Ajouter un événement")
-            compact(findViewById(R.id.btnSyncDrive), "↻", "Synchroniser Drive")
+            compact(header.findViewById<Button>(R.id.btnSelectCalendars), "☰", "Calendriers")
+            compact(header.findViewById<Button>(R.id.btnAddEvent), "+", "Ajouter un événement")
+            compact(header.findViewById<Button>(R.id.btnSyncDrive), "↻", "Synchroniser Drive")
             for (i in 0 until header.childCount) {
                 val child = header.getChildAt(i)
                 if (child is Button && child.id == View.NO_ID) compact(child, child.text.toString(), child.contentDescription?.toString() ?: "Notes")
