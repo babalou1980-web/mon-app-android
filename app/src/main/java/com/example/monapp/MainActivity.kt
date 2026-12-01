@@ -118,6 +118,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun chooseDay(cal: Calendar) {
+        saveNoteForDate(selectedDate, recordBackup = true)
         selectedDate = cal.clone() as Calendar
         displayedMonth = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
         reloadMonthEvents()
@@ -244,7 +245,7 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
         if (::calendarPane.isInitialized && e.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
             val rect = android.graphics.Rect()
-            onCalendar = calendarSection.getGlobalVisibleRect(rect) && rect.contains(e.rawX.toInt(), e.rawY.toInt())
+            onCalendar = calendarPane.getGlobalVisibleRect(rect) && rect.contains(e.rawX.toInt(), e.rawY.toInt())
             onMonthGrid = calendarGrid.getGlobalVisibleRect(rect) && rect.contains(e.rawX.toInt(), e.rawY.toInt())
             startX = e.rawX
             startY = e.rawY
@@ -257,7 +258,7 @@ class MainActivity : AppCompatActivity() {
                 super.dispatchTouchEvent(cancel)
                 cancel.recycle()
                 val step = if (dx < 0) 1 else -1
-                if (!onMonthGrid) chooseDay((selectedDate.clone() as Calendar).apply { add(Calendar.DATE, step) })
+                if (daily || agendaFullscreen || !onMonthGrid) chooseDay((selectedDate.clone() as Calendar).apply { add(Calendar.DATE, step) })
                 else { displayedMonth.add(Calendar.MONTH, step); reloadMonthEvents(); renderAll() }
                 return true
             }
@@ -276,6 +277,7 @@ class MainActivity : AppCompatActivity() {
         state.putStringArrayList("pdf", pdfFiles)
     }
     private var isFullscreen = false
+    private var agendaFullscreen = false
     private var isSyncingNow = false
     private lateinit var notesDir: File
 
@@ -426,6 +428,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    agendaFullscreen -> { agendaFullscreen = false; renderAll() }
                     isFullscreen -> toggleFullscreen()
                     eventBook != null -> openBook(null, "", keyFormat.format(selectedDate.time))
                     daily && !boox -> { daily = false; renderAll() }
@@ -441,12 +444,17 @@ class MainActivity : AppCompatActivity() {
         }
         tvSelectedDate.setOnClickListener { notebookMenu() }
         tvMonthTitle.setOnClickListener { daily = !daily; renderAll() }
+        findViewById<ImageButton>(R.id.btnAgendaFullscreen).setOnClickListener {
+            agendaFullscreen = !agendaFullscreen
+            renderAll()
+        }
         handwritingView.allowFingerInk = !boox
         findViewById<Button>(R.id.btnFinger).apply {
-            text = if (handwritingView.allowFingerInk) "Doigt" else "Page"
+            text = if (handwritingView.allowFingerInk) "✓ Doigt" else "✓ Page"
             setOnClickListener {
                 handwritingView.allowFingerInk = !handwritingView.allowFingerInk
-                text = if (handwritingView.allowFingerInk) "Doigt" else "Page"
+                text = if (handwritingView.allowFingerInk) "✓ Doigt" else "✓ Page"
+                updateToolButtons()
                 Toast.makeText(this@MainActivity, if (handwritingView.allowFingerInk) "Écriture au doigt" else "Balayage des pages", Toast.LENGTH_SHORT).show()
             }
         }
@@ -472,7 +480,8 @@ class MainActivity : AppCompatActivity() {
         }
         btnPen.setOnLongClickListener {
             handwritingView.allowFingerInk = !handwritingView.allowFingerInk
-            findViewById<Button>(R.id.btnFinger).text = if (handwritingView.allowFingerInk) "Doigt" else "Page"
+            findViewById<Button>(R.id.btnFinger).text = if (handwritingView.allowFingerInk) "✓ Doigt" else "✓ Page"
+            updateToolButtons()
             Toast.makeText(this, if (handwritingView.allowFingerInk) "Écriture au doigt" else "Glissement pour tourner la page", Toast.LENGTH_SHORT).show()
             true
         }
@@ -1280,8 +1289,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateToolButtons() {
         val isPen = handwritingView.currentTool == HandwritingView.Tool.PEN
-        btnPen.alpha = if (isPen) 1.0f else 0.55f
-        btnEraser.alpha = if (!isPen) 1.0f else 0.55f
+        fun style(button: Button, active: Boolean) {
+            button.alpha = 1f
+            button.backgroundTintList = android.content.res.ColorStateList.valueOf(if (active) Color.rgb(20, 95, 180) else Color.rgb(225, 228, 232))
+            button.setTextColor(if (active) Color.WHITE else Color.BLACK)
+            button.isSelected = active
+        }
+        btnPen.text = if (isPen) "✓ Crayon" else "Crayon"
+        btnEraser.text = if (!isPen) "✓ Gomme" else "Gomme"
+        style(btnPen, isPen)
+        style(btnEraser, !isPen)
+        style(findViewById(R.id.btnFinger), handwritingView.allowFingerInk)
+        style(findViewById(R.id.btnTypedText), false)
         btnPen.setTypeface(null, if (isPen) Typeface.BOLD else Typeface.NORMAL)
         btnEraser.setTypeface(null, if (!isPen) Typeface.BOLD else Typeface.NORMAL)
     }
@@ -1289,10 +1308,11 @@ class MainActivity : AppCompatActivity() {
     private fun renderAll() {
         if (!boox) {
             val paper = findViewById<View>(R.id.canvasContainer).parent as View
-            paper.visibility = if (daily || isFullscreen) View.VISIBLE else View.GONE
+            paper.visibility = if (!agendaFullscreen && (daily || isFullscreen)) View.VISIBLE else View.GONE
             val root = findViewById<LinearLayout>(R.id.rootLayout)
-            root.getChildAt(1).visibility = if (daily && !isFullscreen) View.VISIBLE else View.GONE
+            root.getChildAt(1).visibility = if (daily && !isFullscreen && !agendaFullscreen) View.VISIBLE else View.GONE
         }
+        findViewById<ImageButton>(R.id.btnAgendaFullscreen).contentDescription = if (agendaFullscreen) "Réduire l’agenda" else "Agrandir l’agenda"
         renderCalendarGrid()
         renderDayEvents()
         updateSyncStatusUi()
@@ -1300,7 +1320,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderCalendarGrid() {
         val rawMonth = monthTitleFormat.format(displayedMonth.time)
-        tvMonthTitle.text = rawMonth.replaceFirstChar {
+        tvMonthTitle.text = (if (daily && !boox) selectedDateFormat.format(selectedDate.time) else rawMonth).replaceFirstChar {
             if (it.isLowerCase()) it.titlecase(frenchLocale) else it.toString()
         }
 

@@ -47,6 +47,7 @@
             android:contentDescription="Mois suivant"
             android:src="@android:drawable/ic_media_next" />
 
+        <ImageButton android:id="@+id/btnAgendaFullscreen" android:layout_width="36dp" android:layout_height="36dp" android:background="?attr/selectableItemBackgroundBorderless" android:contentDescription="Agrandir l’agenda" android:src="@android:drawable/ic_menu_crop" />
         <Button
             android:id="@+id/btnSelectCalendars"
             android:layout_width="wrap_content"
