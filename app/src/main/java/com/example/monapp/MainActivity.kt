@@ -411,7 +411,7 @@ class MainActivity : AppCompatActivity() {
                 super.dispatchTouchEvent(cancel)
                 cancel.recycle()
                 val step = if (dx < 0) 1 else -1
-                if ((!pixelLayout && daily) || !onMonthGrid) chooseDay((selectedDate.clone() as Calendar).apply { add(Calendar.DATE, step) })
+                if ((!pixelLayout && !boox && daily) || !onMonthGrid) chooseDay((selectedDate.clone() as Calendar).apply { add(Calendar.DATE, step) })
                 else { displayedMonth.add(Calendar.MONTH, step); reloadMonthEvents(); renderAll() }
                 return true
             }
@@ -760,6 +760,8 @@ class MainActivity : AppCompatActivity() {
             val host = tools.parent as LinearLayout
             val pos = host.indexOfChild(tools)
             host.removeView(tools)
+            tvSelectedDate.layoutParams=LinearLayout.LayoutParams(-2,-2)
+            tvSelectedDate.maxWidth=(180*resources.displayMetrics.density).toInt()
             val strip = android.widget.HorizontalScrollView(this)
             strip.addView(tools)
             host.addView(strip,pos,LinearLayout.LayoutParams(-1,-2))

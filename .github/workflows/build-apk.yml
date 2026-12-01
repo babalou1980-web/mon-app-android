@@ -40,7 +40,16 @@ jobs:
           fi
 
       - name: Compiler l'APK Debug
-        run: gradle assembleDebug testDebugUnitTest
+        run: gradle assembleDebug
+
+      - name: Conserver la version à vérifier
+        uses: actions/upload-artifact@v4
+        with:
+          name: Leo-Agenda-0.13
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Tester la fusion et la tablette
+        run: gradle testDebugUnitTest
 
       - name: Résultats des tests
         if: failure()

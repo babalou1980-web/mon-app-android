@@ -38,6 +38,17 @@ class NotebookTest {
         assertEquals(merged, crypto.decryptNotePayload(crypto.encryptNotePayload(merged)))
     }
 
+    @Test fun booxPortraitContainsVisibleAgendaLinkAndKeepsToolbarInFullscreen() {
+        org.robolectric.shadows.ShadowBuild.setModel("TabX")
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity=controller.get()
+        assertEquals("Lier l’agenda",activity.findViewById<android.widget.Button>(R.id.btnSelectCalendars).text)
+        assertTrue(activity.findViewById<HandwritingView>(R.id.handwritingView).booxPaper)
+        activity.findViewById<android.view.View>(R.id.btnFullscreen).performClick()
+        assertTrue(activity.findViewById<android.view.View>(R.id.toolbarSection).isShown)
+        controller.pause().stop().destroy()
+    }
+
     @Test fun phoneLaunchAndRecreationKeepTheNoteSurface() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup()
         assertNotNull(activity.get().findViewById<HandwritingView>(R.id.handwritingView))

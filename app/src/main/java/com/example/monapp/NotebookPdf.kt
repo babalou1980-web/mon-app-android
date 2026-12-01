@@ -11,6 +11,8 @@ internal fun writeNotebookPdf(context: Context, notesDir: File, files: List<Stri
             val raw = File(notesDir, name).takeIf { it.exists() }?.readText()
             val out = pdf.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, index + 1).create())
             val view = HandwritingView(context)
+            if(context is android.app.Activity) view.ruleSpacing=context.getPreferences(0).getFloat("ruling",
+                if(listOf(android.os.Build.MANUFACTURER,android.os.Build.MODEL).any { it.contains("onyx",true)||it.contains("boox",true)||it.equals("TabX",true) }) 25f else 38f)
             view.layout(0, 0, 595, 813)
             view.loadFromJson(raw)
             out.canvas.save()
