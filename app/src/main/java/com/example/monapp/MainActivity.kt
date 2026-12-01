@@ -449,13 +449,18 @@ class MainActivity : AppCompatActivity() {
             renderAll()
         }
         handwritingView.allowFingerInk = !boox
-        findViewById<Button>(R.id.btnFinger).apply {
-            text = if (handwritingView.allowFingerInk) "✓ Doigt" else "✓ Page"
-            setOnClickListener {
-                handwritingView.allowFingerInk = !handwritingView.allowFingerInk
-                text = if (handwritingView.allowFingerInk) "✓ Doigt" else "✓ Page"
-                updateToolButtons()
-                Toast.makeText(this@MainActivity, if (handwritingView.allowFingerInk) "Écriture au doigt" else "Balayage des pages", Toast.LENGTH_SHORT).show()
+        findViewById<Button>(R.id.btnFinger).setOnClickListener { anchor ->
+            android.widget.PopupMenu(this, anchor).apply {
+                menu.add(0, 1, 0, "Doigt")
+                menu.add(0, 2, 1, "Page")
+                menu.setGroupCheckable(0, true, true)
+                menu.findItem(if (handwritingView.allowFingerInk) 1 else 2).isChecked = true
+                setOnMenuItemClickListener { item ->
+                    handwritingView.allowFingerInk = item.itemId == 1
+                    updateToolButtons()
+                    true
+                }
+                show()
             }
         }
         findViewById<Button>(R.id.btnTypedText).setOnClickListener {
@@ -535,14 +540,20 @@ class MainActivity : AppCompatActivity() {
             showSyncAndSecurityDialog()
         }
 
-        btnPen.setOnClickListener {
-            handwritingView.currentTool = HandwritingView.Tool.PEN
-            updateToolButtons()
-        }
-
-        btnEraser.setOnClickListener {
-            handwritingView.currentTool = HandwritingView.Tool.ERASER
-            updateToolButtons()
+        btnEraser.visibility = View.GONE
+        btnPen.setOnClickListener { anchor ->
+            android.widget.PopupMenu(this, anchor).apply {
+                menu.add(0, 1, 0, "Crayon")
+                menu.add(0, 2, 1, "Gomme")
+                menu.setGroupCheckable(0, true, true)
+                menu.findItem(if (handwritingView.currentTool == HandwritingView.Tool.PEN) 1 else 2).isChecked = true
+                setOnMenuItemClickListener { item ->
+                    handwritingView.currentTool = if (item.itemId == 1) HandwritingView.Tool.PEN else HandwritingView.Tool.ERASER
+                    updateToolButtons()
+                    true
+                }
+                show()
+            }
         }
 
         btnUndo.setOnClickListener {
@@ -1295,11 +1306,12 @@ class MainActivity : AppCompatActivity() {
             button.setTextColor(if (active) Color.WHITE else Color.BLACK)
             button.isSelected = active
         }
-        btnPen.text = if (isPen) "✓ Crayon" else "Crayon"
+        btnPen.text = if (isPen) "Crayon ▾" else "Gomme ▾"
+        findViewById<Button>(R.id.btnFinger).text = if (handwritingView.allowFingerInk) "Doigt ▾" else "Page ▾"
         btnEraser.text = if (!isPen) "✓ Gomme" else "Gomme"
-        style(btnPen, isPen)
+        style(btnPen, true)
         style(btnEraser, !isPen)
-        style(findViewById(R.id.btnFinger), handwritingView.allowFingerInk)
+        style(findViewById(R.id.btnFinger), true)
         style(findViewById(R.id.btnTypedText), false)
         btnPen.setTypeface(null, if (isPen) Typeface.BOLD else Typeface.NORMAL)
         btnEraser.setTypeface(null, if (!isPen) Typeface.BOLD else Typeface.NORMAL)
