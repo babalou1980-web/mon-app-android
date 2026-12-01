@@ -302,7 +302,24 @@ class MainActivity : AppCompatActivity() {
         }
         listOf(root, topHeaderBar, calendarSection, toolbar, calendarPane).forEach { it.setBackgroundColor(bg) }
         colors(root)
-        if (foldWide) {
+        if (boox) {
+            val button = findViewById<Button>(R.id.btnSelectCalendars)
+            button.text = "Lier l’agenda"
+            (topHeaderBar as LinearLayout).apply { removeView(button); addView(button,0) }
+            handwritingView.booxPaper = true
+            handwritingView.ruleSpacing = getPreferences(0).getFloat("ruling",25f)
+            handwritingView.penWidth = getPreferences(0).getFloat("penWidth",4f)
+            handwritingView.sensitivity = getPreferences(0).getFloat("pressure",1f)
+            if (!wide) {
+                val events = findViewById<View>(R.id.dayEventsScroll)
+                (events.parent as android.view.ViewGroup).removeView(events)
+                calendarPane.removeView(scroll)
+                val body = LinearLayout(this)
+                body.addView(scroll, LinearLayout.LayoutParams(0,-1,2f))
+                body.addView(events, LinearLayout.LayoutParams(0,-1,1f))
+                calendarPane.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+            }
+        } else if (foldWide) {
             val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             val day = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(8,8,8,8) }
@@ -495,6 +512,45 @@ class MainActivity : AppCompatActivity() {
             pendingActionAfterPermission = null
             Toast.makeText(this, "Autorisation agenda refusée.", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private val voice = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val spoken=result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if(result.resultCode==RESULT_OK && !spoken.isNullOrBlank()){
+            val text=listOf(handwritingView.latestTypedText(),spoken).filter { it.isNotBlank() }.joinToString(" ")
+            if(!handwritingView.replaceTypedText(text)) Toast.makeText(this,"Cette page est pleine.",Toast.LENGTH_SHORT).show()
+        }
+    }
+    private fun penSettings(){
+        val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(24,12,24,12) }
+        fun slider(label:String,maximum:Int,initial:Int):android.widget.SeekBar {
+            box.addView(TextView(this).apply { text=label })
+            return android.widget.SeekBar(this).apply {max=maximum;progress=initial;box.addView(this)}
+        }
+        val width=slider("Épaisseur",14,handwritingView.penWidth.toInt()-1)
+        val pressure=slider("Sensibilité",20,(handwritingView.sensitivity*10).toInt())
+        val ruling=slider("Espacement des lignes",24,handwritingView.ruleSpacing.toInt()-16)
+        AlertDialog.Builder(this).setTitle("Stylo et papier").setView(box).setPositiveButton("Appliquer"){_,_->
+            handwritingView.penWidth=1f+width.progress; handwritingView.sensitivity=pressure.progress/10f
+            handwritingView.ruleSpacing=16f+ruling.progress
+            getPreferences(0).edit().putFloat("penWidth",handwritingView.penWidth).putFloat("pressure",handwritingView.sensitivity).putFloat("ruling",handwritingView.ruleSpacing).apply()
+            handwritingView.invalidate()
+        }.setNegativeButton("Annuler",null).show()
+    }
+
+    private var booxExpand:Button?=null
+    private var consentOpen=false
+    private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()){ result->
+        consentOpen=false
+        val account=GoogleSignIn.getLastSignedInAccount(this)
+        if(result.resultCode==RESULT_OK && account!=null)onGoogleAccountReady(account,false)
+        else {driveSyncManager.recordError("Autorisation Drive à confirmer.");updateSyncStatusUi()}
+    }
+    private fun recoverConsent(e:com.google.android.gms.auth.UserRecoverableAuthException,interactive:Boolean){
+        val intent=e.intent
+        driveSyncManager.recordError("Autorisation Drive requise. Touche Synchroniser pour continuer.")
+        updateSyncStatusUi()
+        if(interactive && !consentOpen && intent!=null){consentOpen=true;consent.launch(intent)}
     }
 
     private val signInLauncher = registerForActivityResult(
@@ -699,6 +755,36 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (boox) {
+            val tools = findViewById<LinearLayout>(R.id.toolbarSection)
+            val host = tools.parent as LinearLayout
+            val pos = host.indexOfChild(tools)
+            host.removeView(tools)
+            val strip = android.widget.HorizontalScrollView(this)
+            strip.addView(tools)
+            host.addView(strip,pos,LinearLayout.LayoutParams(-1,-2))
+            fun command(name:String, run:()->Unit): Button = Button(this).apply {
+                text=name; textSize=12f; isAllCaps=false; minWidth=0
+                setOnClickListener { run() }
+            }
+            fun tool(value:HandwritingView.Tool){handwritingView.currentTool=value;updateToolButtons()}
+            btnFullscreen.visibility=View.GONE
+            booxExpand=command("Plein écran"){toggleFullscreen()};tools.addView(booxExpand,0)
+            tools.removeView(btnPen); tools.addView(btnPen,1)
+            tools.removeView(btnEraser); tools.addView(btnEraser,2)
+            btnEraser.visibility=View.VISIBLE
+            btnEraser.setOnClickListener { tool(HandwritingView.Tool.ERASER) }
+            btnPen.setOnClickListener { tool(HandwritingView.Tool.PEN) }; btnPen.setOnLongClickListener(null)
+            tools.addView(command("Lasso"){tool(HandwritingView.Tool.LASSO)},3)
+            tools.addView(command("Réglages"){ penSettings() },4)
+            tools.addView(command("Dictée"){
+                try { voice.launch(Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,"fr-CA")
+                }) } catch (_:android.content.ActivityNotFoundException){Toast.makeText(this,"Dictée indisponible sur cette tablette.",Toast.LENGTH_SHORT).show()}
+            },5)
+
+        }
         btnUndo.setOnClickListener {
             if (handwritingView.undo()) {
                 saveNoteForDate(selectedDate, recordBackup = true)
@@ -796,7 +882,7 @@ class MainActivity : AppCompatActivity() {
         mainHandler.postDelayed(debouncedNoteSyncRunnable, 2_500L)
     }
 
-    private fun onGoogleAccountReady(account: GoogleSignInAccount) {
+    private fun onGoogleAccountReady(account: GoogleSignInAccount, interactive:Boolean=true) {
         val acct = account.account ?: return
         bgExecutor.execute {
             try {
@@ -822,6 +908,8 @@ class MainActivity : AppCompatActivity() {
                         triggerDriveSync(interactiveAuth = false, showToast = true)
                     }
                 }
+            } catch (e: com.google.android.gms.auth.UserRecoverableAuthException) {
+                runOnUiThread { recoverConsent(e,interactive) }
             } catch (e: Exception) {
                 runOnUiThread {
                     driveSyncManager.recordError("Jeton OAuth Drive indisponible : ${e.message ?: "vérifiez Google Cloud Console"}")
@@ -879,6 +967,9 @@ class MainActivity : AppCompatActivity() {
             val report = try {
                 val token = GoogleAuthUtil.getToken(this, acct, "oauth2:$DRIVE_FILE_SCOPE")
                 driveSyncManager.syncNotesBidirectional(token)
+            } catch (e: com.google.android.gms.auth.UserRecoverableAuthException) {
+                runOnUiThread { recoverConsent(e,interactiveAuth) }
+                SyncReport(false,"Autorisation Drive requise.")
             } catch (e: Exception) {
                 val err = "Erreur authentification Drive : ${e.message ?: "échec jeton"}"
                 driveSyncManager.recordError(err)
@@ -1460,6 +1551,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleFullscreen() {
         saveNoteForDate(selectedDate, recordBackup = true)
         isFullscreen = !isFullscreen
+        if(boox) booxExpand?.text=if(isFullscreen) "Retour" else "Plein écran"
         if (pixelLayout && isFullscreen) notesVisible = true
         if (foldWide) { renderAll(); return }
         fullHandle?.visibility = if (isFullscreen) View.VISIBLE else View.GONE
@@ -1471,6 +1563,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateToolButtons() {
+        if(boox){
+            btnPen.text=if(handwritingView.currentTool==HandwritingView.Tool.PEN) "✓ Stylo" else "Stylo"
+            btnEraser.text=if(handwritingView.currentTool==HandwritingView.Tool.ERASER) "✓ Gomme" else "Gomme"
+            return
+        }
         val isPen = handwritingView.currentTool == HandwritingView.Tool.PEN
         fun style(button: Button, active: Boolean) {
             button.alpha = 1f
@@ -1546,7 +1643,7 @@ class MainActivity : AppCompatActivity() {
 
         val maxDaysInMonth = displayedMonth.getActualMaximum(Calendar.DAY_OF_MONTH)
         val dp = resources.displayMetrics.density
-        val cellHeightPx = ((if (foldWide) (if (monthOnly) 110 else if (isFullscreen) 52 else 85) else if (pixelLayout) 110 else if (!boox && !daily) 88 else 44) * dp).toInt()
+        val cellHeightPx = ((if (foldWide) (if (monthOnly) 110 else if (isFullscreen) 52 else 85) else if (pixelLayout) 110 else if (boox) 68 else if (!daily) 88 else 44) * dp).toInt()
 
         for (i in 0 until leadingEmptyCells) {
             val emptyView = View(this).apply {
@@ -1560,6 +1657,7 @@ class MainActivity : AppCompatActivity() {
             calendarGrid.addView(emptyView)
         }
 
+        val markedDates = if(boox) archives().filter { (file,_) -> runCatching { org.json.JSONObject(file.readText()).optJSONArray("strokes")?.length() ?: 0 }.getOrDefault(0)>0 }.map { it.second.optString("date") }.toSet() else emptySet()
         for (day in 1..maxDaysInMonth) {
             val cellCal = (displayedMonth.clone() as Calendar).apply {
                 set(Calendar.DAY_OF_MONTH, day)
@@ -1567,7 +1665,7 @@ class MainActivity : AppCompatActivity() {
             }
             val isSelected = isSameDay(cellCal, selectedDate)
             val isToday = isSameDay(cellCal, todayDate)
-            val hasNote = if (pixelLayout) hasInk(keyFormat.format(cellCal.time)) else hasSavedNote(cellCal)
+            val hasNote = if(boox) keyFormat.format(cellCal.time) in markedDates || hasInk(keyFormat.format(cellCal.time)) else if (pixelLayout) hasInk(keyFormat.format(cellCal.time)) else hasSavedNote(cellCal)
             val dayEvs = eventsForDay(cellCal)
 
             val cellContainer = LinearLayout(this).apply {
@@ -1583,6 +1681,7 @@ class MainActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 10f * dp
                     when {
+                        boox -> { setColor(if(isSelected) Color.BLACK else Color.WHITE); setStroke(if(isToday) 3 else 1, Color.DKGRAY) }
                         pixelLayout && hasNote -> { setColor(noteColor); if (isSelected) setStroke((2 * dp).toInt(), Color.WHITE) }
                         isSelected -> setColor(Color.parseColor("#1976D2"))
                         isToday -> {
@@ -1599,7 +1698,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val tvDay = TextView(this).apply {
-                text = day.toString()
+                text = if(boox && hasNote) "$day  ✎" else day.toString()
                 textSize = 14f
                 setTypeface(null, if (isSelected || isToday) Typeface.BOLD else Typeface.NORMAL)
                 setTextColor(
@@ -1651,10 +1750,10 @@ class MainActivity : AppCompatActivity() {
             }
 
             cellContainer.addView(tvDay)
-            if (!pixelLayout) cellContainer.addView(indicatorsRow)
-            if (pixelLayout || (!boox && !daily)) for (item in dayEvs.take(if (foldWide && isFullscreen) 2 else if (foldWide) 4 else if (pixelLayout) 5 else 2)) {
+            if (!pixelLayout && !boox) cellContainer.addView(indicatorsRow)
+            if (boox || pixelLayout || !daily) for (item in dayEvs.take(if (foldWide && isFullscreen) 2 else if (foldWide) 4 else if (pixelLayout) 5 else 2)) {
                 val marked = pixelLayout && (runCatching { eventKey(item) }.getOrNull()?.let { hasInk(it) } == true)
-                val chipColor = item.color
+                val chipColor = if(boox) Color.WHITE else item.color
                 val chip = TextView(this).apply {
                     text = (if (marked) "✎ " else "") + item.title
                     textSize = if (pixelLayout) 10f else 9f
@@ -1666,6 +1765,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 cellContainer.addView(chip, LinearLayout.LayoutParams(-1, -2))
             }
+            if(boox && dayEvs.size>2) cellContainer.addView(TextView(this).apply { text="+${dayEvs.size-2}";textSize=10f;setTextColor(if(isSelected) Color.WHITE else Color.BLACK) })
             calendarGrid.addView(cellContainer)
         }
     }

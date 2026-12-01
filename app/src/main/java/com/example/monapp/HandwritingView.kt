@@ -21,7 +21,7 @@ class HandwritingView @JvmOverloads constructor(
 
     enum class Tool {
         PEN,
-        ERASER
+        ERASER, LASSO
     }
 
     data class StrokeData(
@@ -40,7 +40,14 @@ class HandwritingView @JvmOverloads constructor(
     private var fingerY = 0f
     private var fingerGesture = false
     private var pressure = 1f
-    private val zoom get() = minOf(width / 1000f, height / 1400f).coerceAtLeast(0.001f)
+    var booxPaper = false
+    var ruleSpacing = 38f
+    var sensitivity = 1f
+    private var offset = 0f
+    private var initialOffset = 0f
+    private val loop = mutableListOf<PointF>()
+    private fun pressureOf(p: Float) = (1f + (p - 1f) * sensitivity).coerceIn(0.25f, 1.5f)
+    private val zoom get() = if (booxPaper) (width / 1000f).coerceAtLeast(.001f) else minOf(width / 1000f, height / 1400f).coerceAtLeast(0.001f)
     private val leftMargin get() = (width - 1000f * zoom) / 2
     var currentTool: Tool = Tool.PEN
     var penColor: Int = Color.BLACK
@@ -67,7 +74,7 @@ class HandwritingView @JvmOverloads constructor(
     private val eraserCursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2.5f
-        color = Color.parseColor("#D32F2F")
+        color = Color.DKGRAY
     }
 
     private var eraserCursorPos: PointF? = null
@@ -271,10 +278,11 @@ class HandwritingView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawColor(Color.WHITE)
-        canvas.translate(leftMargin, 0f)
+        offset = offset.coerceIn(0f, (1400f - height / zoom).coerceAtLeast(0f))
+        canvas.translate(leftMargin, -offset * zoom)
         canvas.scale(zoom, zoom)
         canvas.clipRect(0f, 0f, 1000f, 1400f)
-        val spacing = 38f
+        val spacing = ruleSpacing
         var lineY = spacing
         while (lineY < 1400f) {
             canvas.drawLine(0f, lineY, 1000f, lineY, rulePaint)
@@ -285,6 +293,10 @@ class HandwritingView @JvmOverloads constructor(
         }
         activeStroke?.let { drawStroke(canvas, it) }
 
+        if (loop.size > 1) {
+            val outline = Path().apply { moveTo(loop.first().x, loop.first().y); for (i in 1 until loop.size) lineTo(loop[i].x,loop[i].y) }
+            canvas.drawPath(outline, eraserCursorPaint)
+        }
         if (currentTool == Tool.ERASER) {
             eraserCursorPos?.let { pos ->
                 canvas.drawCircle(pos.x, pos.y, eraserRadius, eraserCursorPaint)
@@ -329,10 +341,15 @@ class HandwritingView @JvmOverloads constructor(
             fingerGesture = !allowFingerInk && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
             fingerX = event.x
             fingerY = event.y
+            initialOffset = offset
         }
         if (fingerGesture && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
             event.getToolType(actionIndex) == MotionEvent.TOOL_TYPE_STYLUS) fingerGesture = false
         if (fingerGesture) {
+            if (booxPaper && event.actionMasked == MotionEvent.ACTION_MOVE && kotlin.math.abs(event.y-fingerY)>kotlin.math.abs(event.x-fingerX)) {
+                offset = (initialOffset+(fingerY-event.y)/zoom).coerceIn(0f, (1400f-height/zoom).coerceAtLeast(0f))
+                invalidate()
+            }
             if (event.actionMasked == MotionEvent.ACTION_UP) {
                 val dx = event.x - fingerX
                 if (kotlin.math.abs(dx) > 42 * resources.displayMetrics.density &&
@@ -340,14 +357,14 @@ class HandwritingView @JvmOverloads constructor(
             }
             return true
         }
-        pressure = event.getPressure(actionIndex)
+        pressure = pressureOf(event.getPressure(actionIndex))
         val pointerId = event.getPointerId(actionIndex)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 activePointerId = pointerId
                 val x = (event.getX(actionIndex) - leftMargin) / zoom
-                val y = event.getY(actionIndex) / zoom
+                val y = (event.getY(actionIndex) / zoom + offset)
                 if (x !in 0f..1000f || y !in 0f..1400f) { activePointerId = MotionEvent.INVALID_POINTER_ID; return true }
                 handlePointerDown(x, y)
                 return true
@@ -357,7 +374,7 @@ class HandwritingView @JvmOverloads constructor(
                 if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
                     activePointerId = pointerId
                     val x = (event.getX(actionIndex) - leftMargin) / zoom
-                    val y = event.getY(actionIndex) / zoom
+                    val y = (event.getY(actionIndex) / zoom + offset)
                     handlePointerDown(x, y)
                 }
                 return true
@@ -368,18 +385,19 @@ class HandwritingView @JvmOverloads constructor(
                 val idx = event.findPointerIndex(activePointerId)
                 if (idx < 0) return false
                 for (h in 0 until event.historySize) {
-                    pressure = event.getHistoricalPressure(idx, h)
-                    handlePointerMove((event.getHistoricalX(idx, h) - leftMargin) / zoom, event.getHistoricalY(idx, h) / zoom)
+                    pressure = pressureOf(event.getHistoricalPressure(idx, h))
+                    handlePointerMove((event.getHistoricalX(idx, h) - leftMargin) / zoom, (event.getHistoricalY(idx, h) / zoom + offset))
                 }
-                pressure = event.getPressure(idx)
+                pressure = pressureOf(event.getPressure(idx))
                 val x = (event.getX(idx) - leftMargin) / zoom
-                val y = event.getY(idx) / zoom
+                val y = (event.getY(idx) / zoom + offset)
                 handlePointerMove(x, y)
                 return true
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
                 if (pointerId == activePointerId) {
+                    if (event.actionMasked == MotionEvent.ACTION_CANCEL) loop.clear()
                     handlePointerUp()
                     activePointerId = MotionEvent.INVALID_POINTER_ID
                 }
@@ -389,8 +407,9 @@ class HandwritingView @JvmOverloads constructor(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (pointerId == activePointerId || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                     if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        handlePointerMove((event.getX(actionIndex) - leftMargin) / zoom, event.getY(actionIndex) / zoom)
+                        handlePointerMove((event.getX(actionIndex) - leftMargin) / zoom, (event.getY(actionIndex) / zoom + offset))
                     }
+                    if (event.actionMasked == MotionEvent.ACTION_CANCEL) loop.clear()
                     handlePointerUp()
                     activePointerId = MotionEvent.INVALID_POINTER_ID
                 }
@@ -402,6 +421,7 @@ class HandwritingView @JvmOverloads constructor(
 
     private fun handlePointerDown(x: Float, y: Float) {
         when (currentTool) {
+            Tool.LASSO -> { loop.clear(); loop.add(PointF(x,y)); invalidate() }
             Tool.PEN -> {
                 activeStroke = StrokeData(
                     id = UUID.randomUUID().toString(),
@@ -425,6 +445,7 @@ class HandwritingView @JvmOverloads constructor(
 
     private fun handlePointerMove(x: Float, y: Float) {
         when (currentTool) {
+            Tool.LASSO -> { loop.add(PointF(x,y)); invalidate() }
             Tool.PEN -> {
                 val stroke = activeStroke ?: return
                 val last = stroke.points.lastOrNull()
@@ -447,6 +468,7 @@ class HandwritingView @JvmOverloads constructor(
 
     private fun handlePointerUp() {
         when (currentTool) {
+            Tool.LASSO -> { finishLasso() }
             Tool.PEN -> {
                 val finished = activeStroke
                 activeStroke = null
@@ -463,6 +485,26 @@ class HandwritingView @JvmOverloads constructor(
                 invalidate()
             }
         }
+    }
+
+    private fun finishLasso() {
+        val changed = loop.size >= 3 && strokes.removeAll { stroke ->
+            val hit = stroke.points.any { point ->
+                var inside = false
+                var prev = loop.last()
+                for (next in loop) {
+                    if ((next.y > point.y) != (prev.y > point.y) &&
+                        point.x < (prev.x-next.x)*(point.y-next.y)/(prev.y-next.y)+next.x) inside = !inside
+                    prev = next
+                }
+                inside
+            }
+            if (hit) deletedStrokesMap[stroke.id] = maxOf(System.currentTimeMillis(),stroke.ts+1)
+            hit
+        }
+        loop.clear()
+        if (changed) onContentChanged?.invoke()
+        invalidate()
     }
 
     private fun eraseAt(x: Float, y: Float): Boolean {

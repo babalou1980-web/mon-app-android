@@ -2,7 +2,7 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, boox-agenda-013 ]
   workflow_dispatch:
 
 jobs:
