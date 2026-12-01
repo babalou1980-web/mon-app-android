@@ -88,7 +88,8 @@ class MainActivity : AppCompatActivity() {
     private val pixelLayout get() = android.os.Build.MODEL.contains("Pixel 10 Pro Fold", true)
     private var notesVisible = false
     private var notesButton: Button? = null
-    private val noteColor = Color.rgb(112, 62, 166)
+    private var fullHandle: View? = null
+    private val noteColor = Color.rgb(72, 74, 79)
     private fun hasInk(key: String) = pages(key).any { f -> runCatching { org.json.JSONObject(f.readText()).optJSONArray("strokes")?.length() ?: 0 }.getOrDefault(0) > 0 }
     private val boox get() = listOf(android.os.Build.BRAND, android.os.Build.MANUFACTURER, android.os.Build.MODEL)
         .any { it.contains("onyx", true) || it.contains("boox", true) || it.equals("TabX", true) }
@@ -222,13 +223,35 @@ class MainActivity : AppCompatActivity() {
                     renderAll()
                 }
             }
-            (topHeaderBar as LinearLayout).addView(notesButton, LinearLayout.LayoutParams(-2, -2))
+            val header = topHeaderBar as LinearLayout
+            fun shortcut(label: String, desc: String, action: () -> Unit) {
+                header.addView(Button(this).apply { text = label; contentDescription = desc; minWidth = 0; minimumWidth = 0; setPadding(8,0,8,0); setOnClickListener { action() } }, LinearLayout.LayoutParams(-2,-2))
+            }
+            shortcut("Aujourd’hui", "Aujourd’hui") { chooseDay(Calendar.getInstance().apply { normalizeDay() }) }
+            shortcut("⌕", "Rechercher") { searchPixelEvents() }
+            header.addView(notesButton, LinearLayout.LayoutParams(-2, -2))
         }
         headerScroll.addView(topHeaderBar)
         calendarPane.addView(headerScroll, -1, -2)
         val scroll = android.widget.ScrollView(this)
         scroll.addView(calendarSection)
         calendarPane.addView(scroll, -1, -1)
+        if (pixelLayout) {
+            fullHandle = TextView(this).apply {
+                text = "━━━━"; gravity = Gravity.CENTER; setTextColor(Color.GRAY)
+                contentDescription = "Réduire les notes"; visibility = View.GONE
+                setOnClickListener { if (isFullscreen) toggleFullscreen() }
+                var down = 0f
+                setOnTouchListener { view, e ->
+                    when (e.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> { down = e.rawY; true }
+                        android.view.MotionEvent.ACTION_UP -> { if (e.rawY - down > 24 * resources.displayMetrics.density) { if (isFullscreen) toggleFullscreen() } else view.performClick(); true }
+                        else -> true
+                    }
+                }
+            }
+            paper.addView(fullHandle, LinearLayout.LayoutParams(-1, (28 * resources.displayMetrics.density).toInt()))
+        }
         paper.addView(toolbar)
         paper.addView(canvas)
         findViewById<View>(R.id.btnPrevMonth).visibility = View.GONE
@@ -271,6 +294,17 @@ class MainActivity : AppCompatActivity() {
         }
         if (onCalendar && e.actionMasked == android.view.MotionEvent.ACTION_UP) {
             val dx = e.rawX - startX
+            val dy = e.rawY - startY
+            if (pixelLayout && !agendaFullscreen && kotlin.math.abs(dy) > 70 * resources.displayMetrics.density && kotlin.math.abs(dy) > 1.5f * kotlin.math.abs(dx)) {
+                val cancel = android.view.MotionEvent.obtain(e)
+                cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(cancel); cancel.recycle()
+                saveNoteForDate(selectedDate, recordBackup = true)
+                if (dy < 0) { if (notesVisible) toggleFullscreen() else notesVisible = true }
+                else notesVisible = false
+                renderAll()
+                return true
+            }
             if (kotlin.math.abs(dx) > 42 * resources.displayMetrics.density && kotlin.math.abs(dx) > 1.5f * kotlin.math.abs(e.rawY - startY)) {
                 val cancel = android.view.MotionEvent.obtain(e)
                 cancel.action = android.view.MotionEvent.ACTION_CANCEL
@@ -988,6 +1022,24 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
+    private fun searchPixelEvents() {
+        val input = EditText(this).apply { hint = "Nom ou numéro de dossier"; setSingleLine(true) }
+        AlertDialog.Builder(this).setTitle("Rechercher").setView(input).setNegativeButton("Annuler", null)
+            .setPositiveButton("Rechercher") { _, _ ->
+                val q = input.text.toString().trim()
+                if (q.isNotEmpty()) {
+                    val start = Calendar.getInstance().apply { add(Calendar.YEAR, -5) }.timeInMillis
+                    val end = Calendar.getInstance().apply { add(Calendar.YEAR, 5) }.timeInMillis
+                    val hits = calendarRepository.getEventsForRange(startMillis = start, endMillis = end, selectedCalendarIds = selectedCalendarIds)
+                        .filter { it.title.contains(q, true) }.sortedByDescending { it.beginMillis }
+                    if (hits.isEmpty()) Toast.makeText(this, "Aucun résultat", Toast.LENGTH_SHORT).show()
+                    else AlertDialog.Builder(this).setTitle("Résultats").setItems(hits.map { keyFormat.format(it.beginMillis) + "  " + it.title }.toTypedArray()) { _, i ->
+                        chooseDay(Calendar.getInstance().apply { timeInMillis = hits[i].beginMillis; normalizeDay() })
+                    }.show()
+                }
+            }.show()
+    }
+
     private fun reloadMonthEvents() {
         if (!hasCalendarPermissions() || selectedCalendarIds.isEmpty()) {
             monthEvents = emptyList()
@@ -1310,6 +1362,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleFullscreen() {
         saveNoteForDate(selectedDate, recordBackup = true)
         isFullscreen = !isFullscreen
+        fullHandle?.visibility = if (isFullscreen) View.VISIBLE else View.GONE
         val visibility = if (isFullscreen) View.GONE else View.VISIBLE
         if (!boox) findViewById<LinearLayout>(R.id.rootLayout).getChildAt(1).visibility = visibility
         calendarPane.visibility = visibility
@@ -1341,7 +1394,7 @@ class MainActivity : AppCompatActivity() {
             val paper = findViewById<View>(R.id.canvasContainer).parent as View
             paper.visibility = if (!agendaFullscreen && (if (pixelLayout) notesVisible || isFullscreen else daily || isFullscreen)) View.VISIBLE else View.GONE
             val root = findViewById<LinearLayout>(R.id.rootLayout)
-            root.getChildAt(1).visibility = if ((if (pixelLayout) notesVisible else daily) && !isFullscreen && !agendaFullscreen) View.VISIBLE else View.GONE
+            root.getChildAt(1).visibility = if (!pixelLayout && daily && !isFullscreen && !agendaFullscreen) View.VISIBLE else View.GONE
         }
         notesButton?.text = if (notesVisible) "Fermer notes" else "Notes"
         findViewById<ImageButton>(R.id.btnAgendaFullscreen).contentDescription = if (agendaFullscreen) "Réduire l’agenda" else "Agrandir l’agenda"
@@ -1490,7 +1543,7 @@ class MainActivity : AppCompatActivity() {
             if (!pixelLayout) cellContainer.addView(indicatorsRow)
             if (pixelLayout || (!boox && !daily)) for (item in dayEvs.take(if (pixelLayout) 5 else 2)) {
                 val marked = pixelLayout && (runCatching { eventKey(item) }.getOrNull()?.let { hasInk(it) } == true)
-                val chipColor = if (marked) noteColor else item.color
+                val chipColor = item.color
                 val chip = TextView(this).apply {
                     text = (if (marked) "✎ " else "") + item.title
                     textSize = if (pixelLayout) 10f else 9f
@@ -1549,7 +1602,7 @@ class MainActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 6f * dp
-                    setColor(if (pixelLayout && annotated) noteColor else if (boox) Color.WHITE else Color.rgb(43,45,49))
+                    setColor(if (boox) Color.WHITE else Color.rgb(43,45,49))
                 }
                 setOnClickListener {
                     val key = stableKey
