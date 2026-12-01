@@ -85,6 +85,11 @@ class MainActivity : AppCompatActivity() {
     private var page = 1
     private var dirty = false
     private var daily = false
+    private val pixelLayout get() = android.os.Build.MODEL.contains("Pixel 10 Pro Fold", true)
+    private var notesVisible = false
+    private var notesButton: Button? = null
+    private val noteColor = Color.rgb(112, 62, 166)
+    private fun hasInk(key: String) = pages(key).any { f -> runCatching { org.json.JSONObject(f.readText()).optJSONArray("strokes")?.length() ?: 0 }.getOrDefault(0) > 0 }
     private val boox get() = listOf(android.os.Build.BRAND, android.os.Build.MANUFACTURER, android.os.Build.MODEL)
         .any { it.contains("onyx", true) || it.contains("boox", true) || it.equals("TabX", true) }
     private lateinit var calendarPane: LinearLayout
@@ -205,6 +210,20 @@ class MainActivity : AppCompatActivity() {
         tvMonthTitle.minWidth = (118 * resources.displayMetrics.density).toInt()
         tvMonthTitle.layoutParams = LinearLayout.LayoutParams(-2, -2, 1f)
         val headerScroll = android.widget.HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = false }
+        if (pixelLayout) {
+            notesButton = Button(this).apply {
+                text = "Notes"
+                minWidth = 0
+                textSize = 11f
+                setOnClickListener {
+                    saveNoteForDate(selectedDate, recordBackup = true)
+                    notesVisible = !notesVisible
+                    if (!notesVisible && isFullscreen) toggleFullscreen()
+                    renderAll()
+                }
+            }
+            topHeaderBar.addView(notesButton, LinearLayout.LayoutParams(-2, -2))
+        }
         headerScroll.addView(topHeaderBar)
         calendarPane.addView(headerScroll, -1, -2)
         val scroll = android.widget.ScrollView(this)
@@ -258,7 +277,7 @@ class MainActivity : AppCompatActivity() {
                 super.dispatchTouchEvent(cancel)
                 cancel.recycle()
                 val step = if (dx < 0) 1 else -1
-                if (daily || agendaFullscreen || !onMonthGrid) chooseDay((selectedDate.clone() as Calendar).apply { add(Calendar.DATE, step) })
+                if ((!pixelLayout && daily) || !onMonthGrid) chooseDay((selectedDate.clone() as Calendar).apply { add(Calendar.DATE, step) })
                 else { displayedMonth.add(Calendar.MONTH, step); reloadMonthEvents(); renderAll() }
                 return true
             }
@@ -1320,10 +1339,11 @@ class MainActivity : AppCompatActivity() {
     private fun renderAll() {
         if (!boox) {
             val paper = findViewById<View>(R.id.canvasContainer).parent as View
-            paper.visibility = if (!agendaFullscreen && (daily || isFullscreen)) View.VISIBLE else View.GONE
+            paper.visibility = if (!agendaFullscreen && (if (pixelLayout) notesVisible || isFullscreen else daily || isFullscreen)) View.VISIBLE else View.GONE
             val root = findViewById<LinearLayout>(R.id.rootLayout)
-            root.getChildAt(1).visibility = if (daily && !isFullscreen && !agendaFullscreen) View.VISIBLE else View.GONE
+            root.getChildAt(1).visibility = if ((if (pixelLayout) notesVisible else daily) && !isFullscreen && !agendaFullscreen) View.VISIBLE else View.GONE
         }
+        notesButton?.text = if (notesVisible) "Fermer notes" else "Notes"
         findViewById<ImageButton>(R.id.btnAgendaFullscreen).contentDescription = if (agendaFullscreen) "Réduire l’agenda" else "Agrandir l’agenda"
         renderCalendarGrid()
         renderDayEvents()
@@ -1332,7 +1352,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderCalendarGrid() {
         val rawMonth = monthTitleFormat.format(displayedMonth.time)
-        tvMonthTitle.text = (if (daily && !boox) selectedDateFormat.format(selectedDate.time) else rawMonth).replaceFirstChar {
+        tvMonthTitle.text = (if (daily && !boox && !pixelLayout) selectedDateFormat.format(selectedDate.time) else rawMonth).replaceFirstChar {
             if (it.isLowerCase()) it.titlecase(frenchLocale) else it.toString()
         }
 
@@ -1342,7 +1362,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         tvSelectedDate.text = (bookTitle.ifBlank { rawSelected }) + "  ·  p. " + page + "  ⋮"
-        calendarGrid.visibility = if (daily && !boox) View.GONE else View.VISIBLE
+        calendarGrid.visibility = if (daily && !boox && !pixelLayout) View.GONE else View.VISIBLE
         (calendarGrid.parent as android.view.ViewGroup).getChildAt(0).visibility = calendarGrid.visibility
         calendarGrid.removeAllViews()
 
@@ -1362,7 +1382,7 @@ class MainActivity : AppCompatActivity() {
 
         val maxDaysInMonth = displayedMonth.getActualMaximum(Calendar.DAY_OF_MONTH)
         val dp = resources.displayMetrics.density
-        val cellHeightPx = ((if (!boox && !daily) 88 else 44) * dp).toInt()
+        val cellHeightPx = ((if (pixelLayout) 110 else if (!boox && !daily) 88 else 44) * dp).toInt()
 
         for (i in 0 until leadingEmptyCells) {
             val emptyView = View(this).apply {
@@ -1383,12 +1403,12 @@ class MainActivity : AppCompatActivity() {
             }
             val isSelected = isSameDay(cellCal, selectedDate)
             val isToday = isSameDay(cellCal, todayDate)
-            val hasNote = hasSavedNote(cellCal)
+            val hasNote = if (pixelLayout) hasInk(keyFormat.format(cellCal.time)) else hasSavedNote(cellCal)
             val dayEvs = eventsForDay(cellCal)
 
             val cellContainer = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
+                gravity = if (pixelLayout) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
                 layoutParams = GridLayout.LayoutParams().apply {
                     width = 0
                     height = cellHeightPx
@@ -1399,6 +1419,7 @@ class MainActivity : AppCompatActivity() {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 10f * dp
                     when {
+                        pixelLayout && hasNote -> { setColor(noteColor); if (isSelected) setStroke((2 * dp).toInt(), Color.WHITE) }
                         isSelected -> setColor(Color.parseColor("#1976D2"))
                         isToday -> {
                             setColor(Color.parseColor("#E3F2FD"))
@@ -1466,16 +1487,18 @@ class MainActivity : AppCompatActivity() {
             }
 
             cellContainer.addView(tvDay)
-            cellContainer.addView(indicatorsRow)
-            if (!boox && !daily) for (item in dayEvs.take(2)) {
+            if (!pixelLayout) cellContainer.addView(indicatorsRow)
+            if (pixelLayout || (!boox && !daily)) for (item in dayEvs.take(if (pixelLayout) 5 else 2)) {
+                val marked = pixelLayout && (runCatching { eventKey(item) }.getOrNull()?.let { hasInk(it) } == true)
+                val chipColor = if (marked) noteColor else item.color
                 val chip = TextView(this).apply {
-                    text = item.title
-                    textSize = 9f
+                    text = (if (marked) "✎ " else "") + item.title
+                    textSize = if (pixelLayout) 10f else 9f
                     maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     setPadding(3, 0, 3, 0)
-                    setTextColor(if (Color.luminance(item.color) > 0.4f) Color.BLACK else Color.WHITE)
-                    setBackgroundColor(item.color)
+                    setTextColor(if (Color.luminance(chipColor) > 0.4f) Color.BLACK else Color.WHITE)
+                    setBackgroundColor(chipColor)
                 }
                 cellContainer.addView(chip, LinearLayout.LayoutParams(-1, -2))
             }
@@ -1512,7 +1535,7 @@ class MainActivity : AppCompatActivity() {
 
         for (ev in evs) {
             val stableKey = runCatching { eventKey(ev) }.getOrNull()
-            val annotated = stableKey != null && pages(stableKey).isNotEmpty()
+            val annotated = stableKey != null && (if (pixelLayout) hasInk(stableKey) else pages(stableKey).isNotEmpty())
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1526,11 +1549,11 @@ class MainActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 6f * dp
-                    setColor(if (boox) Color.WHITE else Color.rgb(43,45,49))
+                    setColor(if (pixelLayout && annotated) noteColor else if (boox) Color.WHITE else Color.rgb(43,45,49))
                 }
                 setOnClickListener {
                     val key = stableKey
-                    if (key != null) openBook(key, ev.title, keyFormat.format(selectedDate.time))
+                    if (key != null) { saveNoteForDate(selectedDate, recordBackup = true); if (pixelLayout) notesVisible = true; openBook(key, ev.title, keyFormat.format(selectedDate.time)) }
                     else Toast.makeText(this@MainActivity, "L’événement attend son identifiant de synchronisation.", Toast.LENGTH_SHORT).show()
                 }
                 setOnLongClickListener { showEventDetailsDialog(ev); true }
@@ -1547,7 +1570,7 @@ class MainActivity : AppCompatActivity() {
             val tvItem = TextView(this).apply {
                 text = (if (annotated) "✎  " else "") + "$timeLabel • ${ev.title}" + if (ev.location.isNotBlank()) " (${ev.location})" else ""
                 textSize = 12f
-                maxLines = 1
+                maxLines = if (pixelLayout) 4 else 1
                 setTextColor(if (boox) Color.BLACK else Color.WHITE)
             }
 
