@@ -140,6 +140,7 @@ class MainActivity : AppCompatActivity() {
         openBook(null, "", keyFormat.format(cal.time))
     }
     private fun openBook(key: String?, title: String, date: String) {
+        saveNoteForDate(selectedDate, recordBackup = false)
         eventBook = key
         bookTitle = title
         bookDate = date
@@ -149,6 +150,7 @@ class MainActivity : AppCompatActivity() {
         renderAll()
     }
     private fun notebookMenu() {
+        saveNoteForDate(selectedDate, recordBackup = false)
         val records = archives()
         val related = records.filter { (_, info) -> cases(info.optString("title")).intersect(cases(bookTitle)).isNotEmpty() }
         val day = keyFormat.format(selectedDate.time)
@@ -449,6 +451,18 @@ class MainActivity : AppCompatActivity() {
 
     private val debouncedNoteSyncRunnable = Runnable {
         triggerDriveSync(interactiveAuth = false, showToast = false)
+    }
+
+    private val finishInk = object : Runnable {
+        override fun run() {
+            if (!dirty) return
+            if (handwritingView.isDrawing) {
+                mainHandler.postDelayed(this, 700L)
+                return
+            }
+            saveNoteForDate(selectedDate, recordBackup = false)
+            if (!isFullscreen) renderCalendarGrid()
+        }
     }
 
     private val periodicSyncRunnable = object : Runnable {
@@ -752,6 +766,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
         handwritingView.onPageSwipe = { direction ->
+            saveNoteForDate(selectedDate, recordBackup = false)
             val last = pages(book()).maxOfOrNull { pageNumber(it) } ?: 0
             page = (page + direction).coerceIn(1, last + 1)
             loadNoteForDate(selectedDate)
@@ -810,9 +825,13 @@ class MainActivity : AppCompatActivity() {
         }
         handwritingView.onContentChanged = {
             dirty = true
-            saveNoteForDate(selectedDate, recordBackup = false)
-            driveSyncManager.markDatePending(pageKey())
-            renderCalendarGrid()
+            if (boox) {
+                mainHandler.removeCallbacks(finishInk)
+                mainHandler.postDelayed(finishInk, 700L)
+            } else {
+                saveNoteForDate(selectedDate, recordBackup = false)
+                renderCalendarGrid()
+            }
             scheduleDebouncedDriveSync()
         }
 
@@ -929,6 +948,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        mainHandler.removeCallbacks(finishInk)
         mainHandler.removeCallbacks(periodicSyncRunnable)
         mainHandler.removeCallbacks(debouncedNoteSyncRunnable)
         saveNoteForDate(selectedDate, recordBackup = true)
@@ -1010,6 +1030,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun triggerDriveSync(interactiveAuth: Boolean, showToast: Boolean) {
+        if (boox && !interactiveAuth && handwritingView.isDrawing) {
+            scheduleDebouncedDriveSync()
+            return
+        }
         saveNoteForDate(selectedDate, recordBackup = false)
         if (isSyncingNow) return
 
@@ -1971,6 +1995,7 @@ class MainActivity : AppCompatActivity() {
             val merged = cryptoManager.mergeNotes(previous, raw.toString(), key)
             if (previous != null && recordBackup) cryptoManager.saveBackupSnapshot(key, previous, "local")
             writePage(file, merged)
+            driveSyncManager.markDatePending(key)
             dirty = false
         }
     }

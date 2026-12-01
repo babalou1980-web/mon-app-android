@@ -134,6 +134,7 @@ class HandwritingView @JvmOverloads constructor(
         }
         if (value.isNotBlank() && additions.isEmpty()) return false
         val now = System.currentTimeMillis()
+        invalidateInk()
         val before=strokes.toList()
         if (oldGroup != null) {
             strokes.filter { textGroup(it.id) == oldGroup }.forEach { deletedStrokesMap[it.id] = now }
@@ -160,6 +161,7 @@ class HandwritingView @JvmOverloads constructor(
         undoStack.addLast(edit);redoStack.clear()
     }
     private fun replay(remove:List<StrokeData>,restore:List<StrokeData>){
+        invalidateInk()
         val ids=remove.mapTo(HashSet()){it.id}
         strokes.removeAll { stroke->
             if(stroke.id in ids){deletedStrokesMap[stroke.id]=maxOf(System.currentTimeMillis(),stroke.ts+1);true}else false
@@ -188,6 +190,7 @@ class HandwritingView @JvmOverloads constructor(
         for (s in strokes) {
             deletedStrokesMap[s.id] = maxOf(deletedStrokesMap[s.id] ?: 0L, now)
         }
+        invalidateInk()
         val before=strokes.toList()
         strokes.clear();recordChange(before)
         invalidate()
@@ -230,6 +233,7 @@ class HandwritingView @JvmOverloads constructor(
     }
 
     fun loadFromJson(jsonString: String?) {
+        invalidateInk()
         val previous=strokes.associateBy { it.id }
         strokes.clear()
         deletedStrokesMap.clear()
@@ -300,6 +304,44 @@ class HandwritingView @JvmOverloads constructor(
         invalidate()
     }
 
+    // Keep completed ink at screen resolution; vector points remain the saved source.
+    private var inkBitmap: android.graphics.Bitmap? = null
+    private var inkCanvas: Canvas? = null
+    private var inkScale = 0f
+    private var cachedStrokes = 0
+    private val sheetBounds = android.graphics.RectF(0f, 0f, 1000f, 1400f)
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    private fun invalidateInk() { cachedStrokes = -1 }
+
+    private fun drawCompletedInk(canvas: Canvas) {
+        if (!booxPaper || !isAttachedToWindow) {
+            strokes.forEach { drawStroke(canvas, it) }
+            return
+        }
+        val scale = zoom.coerceIn(0.5f, 2f)
+        if (inkBitmap == null || scale != inkScale) {
+            inkBitmap = android.graphics.Bitmap.createBitmap(
+                kotlin.math.ceil(1000f * scale).toInt(), kotlin.math.ceil(1400f * scale).toInt(),
+                android.graphics.Bitmap.Config.ARGB_8888)
+            inkCanvas = Canvas(inkBitmap!!).apply { scale(scale, scale) }
+            inkScale = scale
+            cachedStrokes = 0
+        }
+        if (cachedStrokes < 0 || cachedStrokes > strokes.size) {
+            inkBitmap!!.eraseColor(Color.TRANSPARENT)
+            cachedStrokes = 0
+        }
+        while (cachedStrokes < strokes.size) drawStroke(inkCanvas!!, strokes[cachedStrokes++])
+        canvas.drawBitmap(inkBitmap!!, null, sheetBounds, bitmapPaint)
+    }
+
+    override fun onDetachedFromWindow() {
+        inkCanvas = null
+        inkBitmap = null
+        super.onDetachedFromWindow()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawColor(Color.WHITE)
@@ -313,9 +355,7 @@ class HandwritingView @JvmOverloads constructor(
             canvas.drawLine(0f, lineY, 1000f, lineY, rulePaint)
             lineY += spacing
         }
-        for (stroke in strokes) {
-            drawStroke(canvas, stroke)
-        }
+        drawCompletedInk(canvas)
         activeStroke?.let { drawStroke(canvas, it) }
 
         if (loop.size > 1) {
@@ -445,7 +485,7 @@ class HandwritingView @JvmOverloads constructor(
     }
 
     private fun handlePointerDown(x: Float, y: Float) {
-        beforeGesture=strokes.toList()
+        beforeGesture=if(currentTool==Tool.PEN) null else strokes.toList()
         when (currentTool) {
             Tool.LASSO -> { loop.clear(); loop.add(PointF(x,y)); invalidate() }
             Tool.PEN -> {
@@ -463,7 +503,7 @@ class HandwritingView @JvmOverloads constructor(
                 isErasing = true
                 eraserCursorPos = PointF(x, y)
                 val changed = eraseAt(x, y)
-                if (changed) onContentChanged?.invoke()
+                if (changed) { invalidateInk(); onContentChanged?.invoke() }
                 invalidate()
             }
         }
@@ -486,7 +526,7 @@ class HandwritingView @JvmOverloads constructor(
                 if (!isErasing) return
                 eraserCursorPos = PointF(x, y)
                 val changed = eraseAt(x, y)
-                if (changed) onContentChanged?.invoke()
+                if (changed) { invalidateInk(); onContentChanged?.invoke() }
                 invalidate()
             }
         }
@@ -500,6 +540,9 @@ class HandwritingView @JvmOverloads constructor(
                 activeStroke = null
                 if (finished != null && finished.points.isNotEmpty()) {
                     strokes.add(finished)
+                    if(undoStack.size==64)undoStack.removeFirst()
+                    undoStack.addLast(Change(listOf(finished),emptyList()))
+                    redoStack.clear()
                     invalidate()
                     onContentChanged?.invoke()
                 }
@@ -530,7 +573,7 @@ class HandwritingView @JvmOverloads constructor(
             hit
         }
         loop.clear()
-        if (changed) onContentChanged?.invoke()
+        if (changed) { invalidateInk(); onContentChanged?.invoke() }
         invalidate()
     }
 

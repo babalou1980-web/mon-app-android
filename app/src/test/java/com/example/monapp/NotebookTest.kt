@@ -67,6 +67,35 @@ class NotebookTest {
         controller.pause().stop().destroy()
     }
 
+    @Test fun booxPageChangeFlushesInkDuringDebounce() {
+        org.robolectric.shadows.ShadowBuild.setModel("TabX")
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity=controller.get()
+        val paper=activity.findViewById<HandwritingView>(R.id.handwritingView)
+        paper.booxPaper=false // Fixed coordinates for simulated touch input.
+        paper.allowFingerInk=true
+        paper.layout(0,0,1000,1400)
+        fun dot(x:Float){
+            for(action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)){
+                val touch=MotionEvent.obtain(1,2,action,x,100f,0)
+                paper.onTouchEvent(touch)
+                touch.recycle()
+            }
+        }
+        fun ink()=JSONObject(paper.toJson()).getJSONArray("strokes")
+        dot(100f)
+        val first=ink().getJSONObject(0).getString("id")
+        paper.onPageSwipe!!.invoke(1)
+        assertEquals(0,ink().length())
+        dot(200f)
+        val second=ink().getJSONObject(0).getString("id")
+        paper.onPageSwipe!!.invoke(-1)
+        assertEquals(first,ink().getJSONObject(0).getString("id"))
+        paper.onPageSwipe!!.invoke(1)
+        assertEquals(second,ink().getJSONObject(0).getString("id"))
+        controller.pause().stop().destroy()
+    }
+
     @Test fun phoneLaunchAndRecreationKeepTheNoteSurface() {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup()
         assertNotNull(activity.get().findViewById<HandwritingView>(R.id.handwritingView))
