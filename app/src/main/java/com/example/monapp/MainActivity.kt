@@ -92,6 +92,7 @@ class MainActivity : AppCompatActivity() {
     private var foldPaper: LinearLayout? = null
     private var foldDay: LinearLayout? = null
     private var foldDayTitle: TextView? = null
+    private var monthOnly = true
     private var notesVisible = false
     private var notesButton: Button? = null
     private var silentAuthPending = false
@@ -131,6 +132,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun chooseDay(cal: Calendar) {
+        if (pixelLayout) monthOnly = false
         saveNoteForDate(selectedDate, recordBackup = true)
         selectedDate = cal.clone() as Calendar
         displayedMonth = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
@@ -225,6 +227,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 11f
                 setOnClickListener {
                     saveNoteForDate(selectedDate, recordBackup = true)
+                    monthOnly = false
                     notesVisible = !notesVisible
                     if (!notesVisible && isFullscreen) toggleFullscreen()
                     renderAll()
@@ -350,7 +353,9 @@ class MainActivity : AppCompatActivity() {
             else right.addView(day, LinearLayout.LayoutParams(-1,0,1f))
             right.addView(paper, LinearLayout.LayoutParams(-1,0,1f))
         }
-        paper.visibility = if (showNotes) View.VISIBLE else View.GONE
+        right.visibility = if (monthOnly) View.GONE else View.VISIBLE
+        day.visibility = if (monthOnly) View.GONE else View.VISIBLE
+        paper.visibility = if (showNotes && !monthOnly) View.VISIBLE else View.GONE
         fullHandle?.visibility = if (expanded) View.VISIBLE else View.GONE
         foldDayTitle?.text = selectedDateFormat.format(selectedDate.time)
         calendarPane.visibility = View.VISIBLE
@@ -373,7 +378,7 @@ class MainActivity : AppCompatActivity() {
         if (onCalendar && e.actionMasked == android.view.MotionEvent.ACTION_UP) {
             val dx = e.rawX - startX
             val dy = e.rawY - startY
-            if (pixelLayout && !agendaFullscreen && kotlin.math.abs(dy) > 70 * resources.displayMetrics.density && kotlin.math.abs(dy) > 1.5f * kotlin.math.abs(dx)) {
+            if (pixelLayout && !monthOnly && !agendaFullscreen && kotlin.math.abs(dy) > 70 * resources.displayMetrics.density && kotlin.math.abs(dy) > 1.5f * kotlin.math.abs(dx)) {
                 val cancel = android.view.MotionEvent.obtain(e)
                 cancel.action = android.view.MotionEvent.ACTION_CANCEL
                 super.dispatchTouchEvent(cancel); cancel.recycle()
@@ -404,6 +409,7 @@ class MainActivity : AppCompatActivity() {
         state.putString("title", bookTitle)
         state.putString("bookDate", bookDate)
         state.putBoolean("daily", daily)
+        state.putBoolean("monthOnly", monthOnly)
         state.putBoolean("notesVisible", notesVisible)
         state.putBoolean("notesExpanded", isFullscreen)
         state.putInt("page", page)
@@ -555,7 +561,7 @@ class MainActivity : AppCompatActivity() {
             bookTitle = it.getString("title").orEmpty()
             bookDate = it.getString("bookDate").orEmpty()
             daily = it.getBoolean("daily")
-            if (pixelLayout) { notesVisible = it.getBoolean("notesVisible"); isFullscreen = it.getBoolean("notesExpanded") }
+            if (pixelLayout) { monthOnly = it.getBoolean("monthOnly", true); notesVisible = it.getBoolean("notesVisible"); isFullscreen = it.getBoolean("notesExpanded") }
             page = it.getInt("page", 1)
             pdfFiles = it.getStringArrayList("pdf") ?: arrayListOf()
         }
@@ -579,7 +585,10 @@ class MainActivity : AppCompatActivity() {
         tvSelectedDate.setOnClickListener { notebookMenu() }
         tvMonthTitle.setOnClickListener { daily = !daily; renderAll() }
         findViewById<ImageButton>(R.id.btnAgendaFullscreen).setOnClickListener {
-            agendaFullscreen = !agendaFullscreen
+            if (pixelLayout) {
+                saveNoteForDate(selectedDate, recordBackup = true)
+                monthOnly = true; notesVisible = false; isFullscreen = false; agendaFullscreen = false
+            } else agendaFullscreen = !agendaFullscreen
             renderAll()
         }
         handwritingView.allowFingerInk = !boox
@@ -1489,9 +1498,17 @@ class MainActivity : AppCompatActivity() {
             val root = findViewById<LinearLayout>(R.id.rootLayout)
             root.getChildAt(1).visibility = if (!pixelLayout && daily && !isFullscreen && !agendaFullscreen) View.VISIBLE else View.GONE
         }
+        if (pixelLayout) {
+            if (!foldWide) findViewById<View>(R.id.dayEventsScroll).visibility = if (monthOnly) View.GONE else View.VISIBLE
+            findViewById<ImageButton>(R.id.btnAgendaFullscreen).apply {
+                setImageResource(android.R.drawable.ic_menu_month)
+                visibility = if (monthOnly) View.GONE else View.VISIBLE
+            }
+            notesButton?.visibility = if (monthOnly) View.GONE else View.VISIBLE
+        }
         notesButton?.text = if (notesVisible) "✕" else "✎"
         notesButton?.contentDescription = if (notesVisible) "Fermer les notes" else "Ouvrir les notes"
-        findViewById<ImageButton>(R.id.btnAgendaFullscreen).contentDescription = if (agendaFullscreen) "Réduire l’agenda" else "Agrandir l’agenda"
+        findViewById<ImageButton>(R.id.btnAgendaFullscreen).contentDescription = if (pixelLayout) "Retour au mois" else if (agendaFullscreen) "Réduire l’agenda" else "Agrandir l’agenda"
         renderCalendarGrid()
         renderDayEvents()
         updateSyncStatusUi()
@@ -1529,7 +1546,7 @@ class MainActivity : AppCompatActivity() {
 
         val maxDaysInMonth = displayedMonth.getActualMaximum(Calendar.DAY_OF_MONTH)
         val dp = resources.displayMetrics.density
-        val cellHeightPx = ((if (foldWide) (if (isFullscreen) 52 else 85) else if (pixelLayout) 110 else if (!boox && !daily) 88 else 44) * dp).toInt()
+        val cellHeightPx = ((if (foldWide) (if (monthOnly) 110 else if (isFullscreen) 52 else 85) else if (pixelLayout) 110 else if (!boox && !daily) 88 else 44) * dp).toInt()
 
         for (i in 0 until leadingEmptyCells) {
             val emptyView = View(this).apply {
