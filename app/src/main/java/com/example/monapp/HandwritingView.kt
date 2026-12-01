@@ -35,6 +35,7 @@ class HandwritingView @JvmOverloads constructor(
 
     var onPageSwipe: ((Int) -> Unit)? = null
     var allowFingerInk = false
+    var neutralMode = false
     val isDrawing get() = activePointerId != MotionEvent.INVALID_POINTER_ID
     private var fingerX = 0f
     private var fingerY = 0f
@@ -326,11 +327,11 @@ class HandwritingView @JvmOverloads constructor(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val actionIndex = event.actionIndex
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            fingerGesture = !allowFingerInk && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+            fingerGesture = neutralMode || (!allowFingerInk && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER)
             fingerX = event.x
             fingerY = event.y
         }
-        if (fingerGesture && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
+        if (!neutralMode && fingerGesture && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
             event.getToolType(actionIndex) == MotionEvent.TOOL_TYPE_STYLUS) fingerGesture = false
         if (fingerGesture) {
             if (event.actionMasked == MotionEvent.ACTION_UP) {
