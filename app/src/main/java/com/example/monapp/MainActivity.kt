@@ -222,7 +222,7 @@ class MainActivity : AppCompatActivity() {
                     renderAll()
                 }
             }
-            topHeaderBar.addView(notesButton, LinearLayout.LayoutParams(-2, -2))
+            (topHeaderBar as LinearLayout).addView(notesButton, LinearLayout.LayoutParams(-2, -2))
         }
         headerScroll.addView(topHeaderBar)
         calendarPane.addView(headerScroll, -1, -2)
