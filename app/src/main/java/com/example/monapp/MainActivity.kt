@@ -441,8 +441,38 @@ class MainActivity : AppCompatActivity() {
         }
         tvSelectedDate.setOnClickListener { notebookMenu() }
         tvMonthTitle.setOnClickListener { daily = !daily; renderAll() }
+        handwritingView.allowFingerInk = !boox
+        findViewById<Button>(R.id.btnFinger).apply {
+            text = if (handwritingView.allowFingerInk) "Doigt" else "Page"
+            setOnClickListener {
+                handwritingView.allowFingerInk = !handwritingView.allowFingerInk
+                text = if (handwritingView.allowFingerInk) "Doigt" else "Page"
+                Toast.makeText(this@MainActivity, if (handwritingView.allowFingerInk) "Écriture au doigt" else "Balayage des pages", Toast.LENGTH_SHORT).show()
+            }
+        }
+        findViewById<Button>(R.id.btnTypedText).setOnClickListener {
+            val editor = EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                minLines = 4
+                gravity = Gravity.TOP
+                setText(handwritingView.latestTypedText())
+                setSelection(text.length)
+            }
+            val dialog = AlertDialog.Builder(this).setTitle("Texte de la page").setView(editor)
+                .setNegativeButton("Annuler", null).setPositiveButton("Enregistrer", null).create()
+            dialog.setOnShowListener {
+                editor.requestFocus()
+                dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    if (handwritingView.replaceTypedText(editor.text.toString())) dialog.dismiss()
+                    else editor.error = "Le texte ne tient pas sur cette page. Utilisez une nouvelle page."
+                }
+            }
+            dialog.show()
+        }
         btnPen.setOnLongClickListener {
             handwritingView.allowFingerInk = !handwritingView.allowFingerInk
+            findViewById<Button>(R.id.btnFinger).text = if (handwritingView.allowFingerInk) "Doigt" else "Page"
             Toast.makeText(this, if (handwritingView.allowFingerInk) "Écriture au doigt" else "Glissement pour tourner la page", Toast.LENGTH_SHORT).show()
             true
         }
@@ -732,7 +762,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         AlertDialog.Builder(this)
-            .setTitle("Agenda Bab — Drive & Chiffrement")
+            .setTitle("Agenda papier — Drive & Chiffrement")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> signInLauncher.launch(googleSignInClient.signInIntent)

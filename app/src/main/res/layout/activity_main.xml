@@ -207,6 +207,8 @@
             android:text="Crayon"
             android:textSize="11sp" />
 
+        <Button android:id="@+id/btnTypedText" android:layout_width="wrap_content" android:layout_height="34dp" android:minWidth="0dp" android:paddingHorizontal="4dp" android:text="Texte" android:textSize="10sp" />
+        <Button android:id="@+id/btnFinger" android:layout_width="wrap_content" android:layout_height="34dp" android:minWidth="0dp" android:paddingHorizontal="4dp" android:text="Doigt" android:textSize="10sp" />
         <Button
             android:id="@+id/btnEraser"
             android:layout_width="wrap_content"

@@ -73,9 +73,77 @@ class HandwritingView @JvmOverloads constructor(
     private var eraserCursorPos: PointF? = null
     private var isErasing = false
 
+    // Text is represented by ordinary ink contours so older clients can display it.
+    // The first contour ID carries the editable text; all contours share a group ID.
+    private fun textGroup(id: String) = id.substringBefore(':').takeIf { it.startsWith("typed-") }
+    fun latestTypedText(): String {
+        val marker = strokes.lastOrNull { it.id.startsWith("typed-") && it.id.contains(":text:") } ?: return ""
+        return try {
+            String(android.util.Base64.decode(marker.id.substringAfter(":text:"), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP), Charsets.UTF_8)
+        } catch (_: Exception) { "" }
+    }
+
+    fun replaceTypedText(value: String): Boolean {
+        val oldGroup = strokes.lastOrNull { it.id.startsWith("typed-") && it.id.contains(":text:") }?.let { textGroup(it.id) }
+        val others = strokes.filter { oldGroup == null || textGroup(it.id) != oldGroup }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 32f; typeface = android.graphics.Typeface.DEFAULT }
+        val lines = mutableListOf<String>()
+        for (paragraph in value.split('\n')) {
+            var rest = paragraph
+            if (rest.isEmpty()) lines.add("")
+            while (rest.isNotEmpty()) {
+                var count = paint.breakText(rest, true, 920f, null).coerceAtLeast(1)
+                if (count < rest.length && Character.isHighSurrogate(rest[count - 1])) count--
+                if (count <= 0) count = minOf(2, rest.length)
+                lines.add(rest.substring(0, count))
+                rest = rest.substring(count)
+            }
+        }
+        val bottom = others.flatMap { it.points }.maxOfOrNull { it.y } ?: 0f
+        val start = maxOf(36f, (kotlin.math.ceil(bottom / 38f) + 1f) * 38f)
+        if (value.isNotBlank() && start + (lines.size - 1) * 38f > 1360f) return false
+        val group = "typed-" + UUID.randomUUID().toString()
+        val encoded = android.util.Base64.encodeToString(value.toByteArray(Charsets.UTF_8), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+        val additions = mutableListOf<StrokeData>()
+        if (value.isNotBlank()) for ((index, line) in lines.withIndex()) {
+            val path = Path()
+            paint.getTextPath(line, 0, line.length, 40f, start + index * 38f, path)
+            val measure = android.graphics.PathMeasure(path, false)
+            do {
+                val length = measure.length
+                if (length > 0f) {
+                    val points = mutableListOf<PointF>()
+                    val pos = FloatArray(2)
+                    val steps = kotlin.math.ceil(length / 2f).toInt().coerceAtLeast(1)
+                    for (step in 0..steps) {
+                        if (measure.getPosTan(length * step / steps, pos, null)) points.add(PointF(pos[0], pos[1]))
+                    }
+                    if (points.isNotEmpty()) {
+                        val id = if (additions.isEmpty()) "$group:text:$encoded" else "$group:${additions.size}"
+                        additions.add(StrokeData(id = id, width = 1.8f, points = points, pressures = MutableList(points.size) { 1f }))
+                    }
+                }
+            } while (measure.nextContour())
+        }
+        if (value.isNotBlank() && additions.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        if (oldGroup != null) {
+            strokes.filter { textGroup(it.id) == oldGroup }.forEach { deletedStrokesMap[it.id] = now }
+            strokes.removeAll { textGroup(it.id) == oldGroup }
+        }
+        strokes.addAll(additions)
+        invalidate()
+        onContentChanged?.invoke()
+        return true
+    }
+
     fun undo(): Boolean {
         if (strokes.isEmpty()) return false
         val removed = strokes.removeAt(strokes.size - 1)
+        textGroup(removed.id)?.let { group ->
+            strokes.filter { textGroup(it.id) == group }.forEach { deletedStrokesMap[it.id] = System.currentTimeMillis() }
+            strokes.removeAll { textGroup(it.id) == group }
+        }
         deletedStrokesMap[removed.id] = maxOf(
             deletedStrokesMap[removed.id] ?: 0L,
             System.currentTimeMillis()

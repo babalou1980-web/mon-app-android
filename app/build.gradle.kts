@@ -9,12 +9,12 @@ android {
 
     defaultConfig {
         applicationId = if (providers.gradleProperty("standalone").isPresent) "ca.leo.agenda.sync" else "com.example.monapp"
-        manifestPlaceholders["launcherLabel"] = if (providers.gradleProperty("standalone").isPresent) "Léo Agenda Sync" else "Léo Agenda"
+        manifestPlaceholders["launcherLabel"] = if (providers.gradleProperty("standalone").isPresent) "Léo Agenda Sync" else "Agenda papier"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.3"
+        versionCode = 4
+        versionName = "0.4"
     }
 
     testOptions.unitTests.isIncludeAndroidResources = true
