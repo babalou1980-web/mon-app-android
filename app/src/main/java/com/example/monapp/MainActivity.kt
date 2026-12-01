@@ -94,6 +94,7 @@ class MainActivity : AppCompatActivity() {
     private var foldDayTitle: TextView? = null
     private var notesVisible = false
     private var notesButton: Button? = null
+    private var silentAuthPending = false
     private var fullHandle: View? = null
     private val noteColor = Color.rgb(72, 74, 79)
     private fun hasInk(key: String) = pages(key).any { f -> runCatching { org.json.JSONObject(f.readText()).optJSONArray("strokes")?.length() ?: 0 }.getOrDefault(0) > 0 }
@@ -233,9 +234,36 @@ class MainActivity : AppCompatActivity() {
             fun shortcut(label: String, desc: String, action: () -> Unit) {
                 header.addView(Button(this).apply { text = label; contentDescription = desc; minWidth = 0; minimumWidth = 0; setPadding(8,0,8,0); setOnClickListener { action() } }, LinearLayout.LayoutParams(-2,-2))
             }
-            shortcut("Aujourd’hui", "Aujourd’hui") { chooseDay(Calendar.getInstance().apply { normalizeDay() }) }
+            shortcut("▣", "Aujourd’hui") { chooseDay(Calendar.getInstance().apply { normalizeDay() }) }
             shortcut("⌕", "Rechercher") { searchPixelEvents() }
             header.addView(notesButton, LinearLayout.LayoutParams(-2, -2))
+            val dp = resources.displayMetrics.density
+            val size = (36 * dp).toInt()
+            fun compact(button: Button, symbol: String, desc: String) {
+                button.text = symbol
+                button.contentDescription = desc
+                button.minWidth = 0; button.minimumWidth = 0
+                button.minHeight = 0; button.minimumHeight = 0
+                button.setPadding(0,0,0,0)
+                button.textSize = 20f
+                button.setTextColor(Color.WHITE)
+                button.backgroundTintList = null
+                val ripple = android.util.TypedValue()
+                theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)
+                button.setBackgroundResource(ripple.resourceId)
+                button.layoutParams = LinearLayout.LayoutParams(size,size)
+            }
+            compact(findViewById(R.id.btnSelectCalendars), "☰", "Calendriers")
+            compact(findViewById(R.id.btnAddEvent), "+", "Ajouter un événement")
+            compact(findViewById(R.id.btnSyncDrive), "↻", "Synchroniser Drive")
+            for (i in 0 until header.childCount) {
+                val child = header.getChildAt(i)
+                if (child is Button && child.id == View.NO_ID) compact(child, child.text.toString(), child.contentDescription?.toString() ?: "Notes")
+                if (child is ImageButton) child.layoutParams = LinearLayout.LayoutParams(size,size)
+            }
+            notesButton?.let { compact(it, "✎", "Notes") }
+            tvMonthTitle.minWidth = (100 * dp).toInt()
+            header.setPadding(0,0,0,0)
         }
         headerScroll.addView(topHeaderBar)
         calendarPane.addView(headerScroll, -1, -2)
@@ -801,7 +829,15 @@ class MainActivity : AppCompatActivity() {
         val account = GoogleSignIn.getLastSignedInAccount(this)
         if (account == null) {
             if (interactiveAuth) {
-                signInLauncher.launch(googleSignInClient.signInIntent)
+                if (!pixelLayout) signInLauncher.launch(googleSignInClient.signInIntent)
+                else if (!silentAuthPending) {
+                    silentAuthPending = true
+                    googleSignInClient.silentSignIn().addOnCompleteListener(this) { task ->
+                        silentAuthPending = false
+                        if (task.isSuccessful && task.result != null) onGoogleAccountReady(task.result)
+                        else signInLauncher.launch(googleSignInClient.signInIntent)
+                    }
+                }
             } else {
                 updateSyncStatusUi()
             }
@@ -1453,7 +1489,8 @@ class MainActivity : AppCompatActivity() {
             val root = findViewById<LinearLayout>(R.id.rootLayout)
             root.getChildAt(1).visibility = if (!pixelLayout && daily && !isFullscreen && !agendaFullscreen) View.VISIBLE else View.GONE
         }
-        notesButton?.text = if (notesVisible) "Fermer notes" else "Notes"
+        notesButton?.text = if (notesVisible) "✕" else "✎"
+        notesButton?.contentDescription = if (notesVisible) "Fermer les notes" else "Ouvrir les notes"
         findViewById<ImageButton>(R.id.btnAgendaFullscreen).contentDescription = if (agendaFullscreen) "Réduire l’agenda" else "Agrandir l’agenda"
         renderCalendarGrid()
         renderDayEvents()
