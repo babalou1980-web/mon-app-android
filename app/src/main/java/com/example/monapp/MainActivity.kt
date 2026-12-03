@@ -938,7 +938,7 @@ class MainActivity : AppCompatActivity() {
             if (hasPass) "2. Modifier la phrase secrète de chiffrement AES-256" else "2. Configurer la phrase secrète de chiffrement AES-256",
             "3. Restaurer une version précédente du $dateKey (${backups.size} sauvegarde(s))",
             "4. Synchroniser maintenant"
-        )
+        ) + (if (!boox) arrayOf("5. Relier au Centre de contrôle") else emptyArray())
 
         AlertDialog.Builder(this)
             .setTitle("Agenda papier — Drive & Chiffrement")
@@ -961,10 +961,28 @@ class MainActivity : AppCompatActivity() {
                     }
                     2 -> showRestoreBackupDialog(dateKey, backups)
                     3 -> triggerDriveSync(interactiveAuth = true, showToast = true)
+                    4 -> if (!boox) showCentreSharingDialog()
                 }
             }
             .setNegativeButton("Fermer", null)
             .show()
+    }
+
+    private fun showCentreSharingDialog() {
+        val enabled = AgendaCentreProvider.scope(this) != null
+        val visible = selectedCalendarIds.toSet()
+        val message = when {
+            enabled -> "Le Centre peut lire le nombre d’événements d’aujourd’hui provenant des calendriers autorisés et toujours affichés. Aucun titre, compte ni note n’est partagé."
+            visible.isEmpty() -> "Affichez au moins un calendrier dans Agenda papier avant d’autoriser cette liaison."
+            else -> "Le Centre pourra lire seulement le nombre d’événements d’aujourd’hui de vos ${visible.size} calendrier(s) actuellement affiché(s). Aucun titre, compte ni note. Vous pourrez couper la liaison ici."
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Relier au Centre de contrôle")
+            .setMessage(message)
+            .setNegativeButton("Fermer", null)
+        if (enabled) dialog.setPositiveButton("Désactiver") { _, _ -> AgendaCentreProvider.revoke(this) }
+        else if (visible.isNotEmpty()) dialog.setPositiveButton("Autoriser") { _, _ -> AgendaCentreProvider.authorize(this, visible) }
+        dialog.show()
     }
 
     private fun showPassphraseDialog(
