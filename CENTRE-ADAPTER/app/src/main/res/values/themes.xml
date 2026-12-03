@@ -1,0 +1,10 @@
+<resources>
+    <style name="AgendaAdapter" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#181417</item>
+        <item name="android:statusBarColor">#181417</item>
+        <item name="android:navigationBarColor">#181417</item>
+        <item name="android:colorAccent">#FFC7CE</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
