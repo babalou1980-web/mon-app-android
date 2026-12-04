@@ -21,9 +21,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_CALENDAR = 610;
@@ -33,25 +35,40 @@ public final class MainActivity extends Activity {
     private static final int FADED = Color.rgb(218, 191, 195);
     private static final int PINK = Color.rgb(255, 199, 207);
     private boolean loading;
+    private int viewGeneration;
+    private final java.util.concurrent.ExecutorService previewWorker =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
 
     private record LocalCalendar(String id, String label) {}
 
     @Override public void onCreate(Bundle instance) {
         super.onCreate(instance);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        render();
     }
 
     @Override public void onResume() {
         super.onResume();
         if (!hasPermission() && AgendaCentreProvider.scope(this) != null) {
             // Clear the app-level selection when the UI observes revoked Android permission.
-            AgendaCentreProvider.prefs(this).edit().remove(AgendaCentreProvider.SCOPED_IDS).apply();
+            AgendaCentreProvider.prefs(this).edit()
+                    .remove(AgendaCentreProvider.SCOPED_IDS)
+                    .remove(AgendaCentreProvider.DETAILS_CONSENT).apply();
         }
         render();
     }
 
+    @Override public void onPause() {
+        viewGeneration++;
+        super.onPause();
+    }
+
+    @Override public void onDestroy() {
+        previewWorker.shutdownNow();
+        super.onDestroy();
+    }
+
     private void render() {
+        int generation = ++viewGeneration;
         Set<String> shared = AgendaCentreProvider.scope(this);
         boolean enabled = shared != null && !shared.isEmpty() && hasPermission();
         ScrollView scroll = new ScrollView(this);
@@ -78,16 +95,80 @@ public final class MainActivity extends Activity {
                 ? "Source sélectionnée : " + shared.size() + " calendrier(s). Désactive la liaison ici quand tu veux."
                 : "Choisis les calendriers à inclure. Rien n’est partagé tant que tu ne confirmes pas.";
         card.addView(label(description, 16, FADED, false), row(0, 10));
+        if (enabled) {
+            TextView preview = label("Vérification des événements du jour…", 16, LIGHT, false);
+            card.addView(preview, row(0, 8));
+            card.addView(button("Revérifier le compteur", this::render), row(0, 5));
+            previewWorker.execute(() -> {
+                Calendar now = Calendar.getInstance();
+                Integer count;
+                try {
+                    count = AgendaCentreProvider.readCount(this, shared, now);
+                } catch (RuntimeException ignored) {
+                    count = null;
+                }
+                Integer result = count;
+                runOnUiThread(() -> {
+                    if (generation != viewGeneration || isFinishing() || isDestroyed()
+                            || !hasPermission() || !shared.equals(AgendaCentreProvider.scope(this))) return;
+                    Calendar current = Calendar.getInstance();
+                    if (!current.getTimeZone().equals(now.getTimeZone())
+                            || current.get(Calendar.YEAR) != now.get(Calendar.YEAR)
+                            || current.get(Calendar.DAY_OF_YEAR) != now.get(Calendar.DAY_OF_YEAR)) {
+                        preview.setText("La date a changé. Revérifie le compteur.");
+                    } else if (result == null) {
+                        preview.setText("Calendrier Android indisponible. Aucun nombre ne peut être confirmé.");
+                    } else if (result == 0) {
+                        preview.setText("Aucun événement aujourd’hui dans les calendriers choisis. Si Google Agenda en montre, vérifie que tu as coché le bon calendrier et que la synchronisation est active.");
+                    } else {
+                        preview.setText(result + (result == 1 ? " événement aujourd’hui." : " événements aujourd’hui.")
+                                + " Si le nombre ne s’affiche pas dans le Centre, reviens à Aujourd’hui et touche Actualiser.");
+                    }
+                });
+            });
+        }
         card.addView(button(enabled ? "Modifier les calendriers choisis" : "Choisir les calendriers", this::requestChoice), row(0, 0));
         if (enabled) card.addView(button("Désactiver le partage", () -> {
-            AgendaCentreProvider.prefs(this).edit().remove(AgendaCentreProvider.SCOPED_IDS).apply();
+            AgendaCentreProvider.prefs(this).edit()
+                    .remove(AgendaCentreProvider.SCOPED_IDS)
+                    .remove(AgendaCentreProvider.DETAILS_CONSENT).apply();
             render();
         }), row(6, 0));
         if (hasPermission()) card.addView(button("Gérer l’accès Android", this::appSettings), row(6, 0));
 
-        root.addView(label("Le Centre reçoit seulement le nombre d’événements d’aujourd’hui. Aucun titre, compte, horaire ou lieu ne lui est transmis.", 16, FADED, false), row(0, 13));
+        if (enabled) {
+            boolean details = AgendaCentreProvider.detailConsent(this) != null;
+            root.addView(label(details ? "Titres et heures : autorisés" : "Titres et heures : désactivés",
+                    19, LIGHT, true), row(0, 4));
+            root.addView(label("Option distincte pour les événements du jour dans les calendriers choisis. Le Centre n’affiche ces détails qu’après déverrouillage.", 16, FADED, false), row(0, 7));
+            root.addView(button(details ? "Revenir au compteur seulement" : "Autoriser les titres et heures",
+                    () -> {
+                        if (details) {
+                            AgendaCentreProvider.prefs(this).edit().remove(AgendaCentreProvider.DETAILS_CONSENT).apply();
+                            render();
+                        } else {
+                            requestDetails(shared);
+                        }
+                    }), row(0, 17));
+        }
+        root.addView(label("Par défaut, le Centre reçoit seulement le nombre d’événements du jour. Les lieux, comptes et notes ne sont jamais transmis.", 16, FADED, false), row(0, 13));
         root.addView(label("Agenda papier et les notes manuscrites restent dans leur application. Cet aperçu n’importe rien et ne remplace pas l’application qui fonctionne déjà.", 16, FADED, false), row(0, 0));
         setContentView(scroll);
+    }
+
+    private void requestDetails(Set<String> shared) {
+        new AlertDialog.Builder(this)
+                .setTitle("Autoriser les titres et heures?")
+                .setMessage("Les titres peuvent contenir des renseignements privés. Le Centre pourra afficher le titre et l’heure des rendez-vous du jour provenant de tes calendriers choisis. Tu peux revenir au compteur seulement ici.")
+                .setNegativeButton("Annuler", null)
+                .setPositiveButton("Autoriser", (dialog, which) -> {
+                    if (!hasPermission() || !shared.equals(AgendaCentreProvider.scope(this))) return;
+                    AgendaCentreProvider.prefs(this).edit()
+                            .putString(AgendaCentreProvider.DETAILS_CONSENT, UUID.randomUUID().toString())
+                            .apply();
+                    render();
+                })
+                .show();
     }
 
     private void requestChoice() {
@@ -172,7 +253,9 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Partager le nombre seulement", (d, w) -> {
                     Set<String> validated = AgendaScope.sanitize(selection);
                     if (hasPermission() && !validated.isEmpty()) {
-                        AgendaCentreProvider.prefs(this).edit().putStringSet(AgendaCentreProvider.SCOPED_IDS, validated).apply();
+                        AgendaCentreProvider.prefs(this).edit()
+                                .putStringSet(AgendaCentreProvider.SCOPED_IDS, validated)
+                                .remove(AgendaCentreProvider.DETAILS_CONSENT).apply();
                         render();
                     }
                 }).create();

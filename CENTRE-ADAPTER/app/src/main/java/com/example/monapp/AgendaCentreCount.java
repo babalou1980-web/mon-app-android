@@ -32,10 +32,16 @@ final class AgendaCentreCount {
     long queryStart() { return Math.min(localStart, utcStart); }
     long queryEnd() { return Math.max(localEnd, utcEnd); }
 
-    void consider(long id, long begin, long end, boolean allDay) {
+    long localStart() { return localStart; }
+
+    boolean includes(long begin, long end, boolean allDay) {
         long from = allDay ? utcStart : localStart;
         long until = allDay ? utcEnd : localEnd;
-        if (end < begin || begin >= until || end <= from) return;
+        return end >= begin && begin < until && (begin == end ? begin >= from : end > from);
+    }
+
+    void consider(long id, long begin, long end, boolean allDay) {
+        if (!includes(begin, end, allDay)) return;
         unique.add(id + ":" + begin + ":" + end);
     }
 

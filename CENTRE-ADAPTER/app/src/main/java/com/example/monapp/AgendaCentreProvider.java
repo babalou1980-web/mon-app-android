@@ -18,8 +18,10 @@ import android.os.Bundle;
 import android.provider.CalendarContract.Instances;
 import java.security.MessageDigest;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
@@ -28,6 +30,7 @@ public final class AgendaCentreProvider extends ContentProvider {
     private static final String CENTRE = "ca.leo.centre";
     private static final String CERTIFICATE = "bbd79e9802c982e9df0b884c1bb36b3d3a0a969b54863655c0f5a4bfc3aa1cf5";
     static final String SCOPED_IDS = "selected_calendar_ids";
+    static final String DETAILS_CONSENT = "detail_consent_token";
     static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences("centre_agenda_opt_in_v1", Context.MODE_PRIVATE);
     }
@@ -37,32 +40,58 @@ public final class AgendaCentreProvider extends ContentProvider {
         return ids == null ? null : AgendaScope.sanitize(ids);
     }
 
+    static String detailConsent(Context context) {
+        return prefs(context).getString(DETAILS_CONSENT, null);
+    }
+
+    private record DetailsScope(Set<String> calendars, String token) {}
+
+    @SuppressWarnings("unchecked")
+    private static DetailsScope detailsScope(Context context) {
+        // Obtain the calendar set and its consent token from the same preference snapshot.
+        var snapshot = prefs(context).getAll();
+        Object token = snapshot.get(DETAILS_CONSENT);
+        Object calendars = snapshot.get(SCOPED_IDS);
+        if (!(token instanceof String value) || value.isEmpty() || !(calendars instanceof Set<?> ids)) return null;
+        return new DetailsScope(AgendaScope.sanitize((Set<String>) ids), value);
+    }
+
     @Override public boolean onCreate() { return true; }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
-        if (!"summary_v1".equals(method) || arg != null || (extras != null && !extras.isEmpty())) return null;
+        boolean details = "details_v1".equals(method);
+        if ((!details && !"summary_v1".equals(method)) || arg != null || (extras != null && !extras.isEmpty())) return null;
         Context context = getContext();
         if (context == null || !trustedCaller(context)) throw new SecurityException("Centre non autorisé");
         long identity = Binder.clearCallingIdentity();
         try {
-            Set<String> scope = scope(context);
+            DetailsScope permitted = details ? detailsScope(context) : null;
+            Set<String> scope = details ? (permitted == null ? null : permitted.calendars()) : scope(context);
             if (scope == null) return status("disabled");
             if (scope.isEmpty() || !isAvailable(context)) return status("unavailable");
             ZoneId zone = ZoneId.systemDefault();
             long requestAt = System.currentTimeMillis();
             Calendar now = Calendar.getInstance(TimeZone.getTimeZone(zone.getId()));
             now.setTimeInMillis(requestAt);
-            Integer count = readCount(context, scope, now);
+            // Never include titles in the query or the reply for summary_v1.
+            AgendaRows rows = details ? readDetails(context, scope, now, zone) : null;
+            Integer count = details ? null : readCount(context, scope, now);
 
-            Set<String> latestScope = scope(context);
-            if (latestScope == null) return status("disabled");
+            DetailsScope latestConsent = details ? detailsScope(context) : null;
+            Set<String> latestScope = details ? (latestConsent == null ? null : latestConsent.calendars()) : scope(context);
+            if (latestScope == null || (details && !permitted.equals(latestConsent))) return status("disabled");
             long resultAt = System.currentTimeMillis();
-            if (count == null || !scope.equals(latestScope) || !isAvailable(context) ||
+            if ((details ? rows == null : count == null) || !scope.equals(latestScope) || !isAvailable(context) ||
                 !zone.equals(ZoneId.systemDefault()) || resultAt < requestAt || resultAt - requestAt > 30_000L ||
                 !AgendaScope.day(requestAt, zone).equals(AgendaScope.day(resultAt, zone))) return status("unavailable");
 
             Bundle result = status("ok");
-            result.putInt("today_events", count);
+            if (details) {
+                result.putStringArrayList("titles", rows.titles());
+                result.putStringArrayList("times", rows.times());
+            } else {
+                result.putInt("today_events", count);
+            }
             result.putString("day", AgendaScope.day(resultAt, zone));
             result.putLong("captured_at_ms", resultAt);
             return result;
@@ -108,7 +137,7 @@ public final class AgendaCentreProvider extends ContentProvider {
         }
     }
 
-    private static Integer readCount(Context context, Set<String> scope, Calendar now) {
+    static Integer readCount(Context context, Set<String> scope, Calendar now) {
         AgendaCentreCount counter = new AgendaCentreCount(now);
         Uri.Builder bounded = Instances.CONTENT_URI.buildUpon();
         ContentUris.appendId(bounded, counter.queryStart());
@@ -124,6 +153,37 @@ public final class AgendaCentreProvider extends ContentProvider {
             }
         }
         return counter.count();
+    }
+
+    private record AgendaRows(ArrayList<String> titles, ArrayList<String> times) {}
+
+    private static AgendaRows readDetails(Context context, Set<String> scope, Calendar now, ZoneId zone) {
+        AgendaCentreCount day = new AgendaCentreCount(now);
+        Uri.Builder bounded = Instances.CONTENT_URI.buildUpon();
+        ContentUris.appendId(bounded, day.queryStart());
+        ContentUris.appendId(bounded, day.queryEnd());
+        String[] projection = {Instances.CALENDAR_ID, Instances.EVENT_ID, Instances.BEGIN, Instances.END,
+                Instances.ALL_DAY, Instances.TITLE};
+        String order = Instances.ALL_DAY + " DESC, " + Instances.BEGIN + " ASC, " + Instances.EVENT_ID
+                + " ASC, " + Instances.END + " ASC";
+        var titles = new ArrayList<String>();
+        var times = new ArrayList<String>();
+        var seen = new HashSet<String>();
+        try (Cursor cursor = context.getContentResolver().query(bounded.build(), projection,
+                AgendaScope.filterForCalendars(scope.size()), scope.toArray(new String[0]), order)) {
+            if (cursor == null) return null;
+            while (titles.size() < AgendaDetailText.LIMIT && cursor.moveToNext()) {
+                if (!scope.contains(cursor.getString(0)) || cursor.isNull(1)
+                        || cursor.isNull(2) || cursor.isNull(3)) continue;
+                long begin = cursor.getLong(2), end = cursor.getLong(3);
+                boolean allDay = cursor.getInt(4) == 1;
+                if (!day.includes(begin, end, allDay)
+                        || !seen.add(cursor.getLong(1) + ":" + begin + ":" + end)) continue;
+                titles.add(AgendaDetailText.title(cursor.getString(5)));
+                times.add(AgendaDetailText.time(begin, allDay, day.localStart(), zone));
+            }
+        }
+        return new AgendaRows(titles, times);
     }
 
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {

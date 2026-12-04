@@ -60,3 +60,28 @@ Conserver cette clé de distribution protégée pour les mises à jour de ce pon
   projet distinct et autorisé de récupération Drive en lecture seule. Valider avec
   données synthétiques (complétude, conflit sans écrasement, retour arrière) avant tout
   usage réel. Aucune de ces opérations n’est exécutée par cet aperçu.
+
+## Aperçu 0.1.1 : distinguer lecture et raccordement
+
+Après installation par-dessus 0.1.0, ouvrir **Léo Agenda · essai**. L’écran montre le
+compteur local du jour pour les calendriers explicitement choisis; **Revérifier le
+compteur** relit à la demande. Un zéro confirmé et une lecture indisponible ont des
+messages distincts. Si ce compteur est positif mais que le Centre n’affiche rien après
+**Aujourd’hui → Actualiser**, le problème se situe après la lecture du calendrier.
+Aucun changement à `summary_v1`, à la signature ou aux autorisations. Les événements
+instantanés à minuit local appartiennent bien au jour qui commence.
+
+## Aperçu 0.2.0 : titres et heures sur demande
+
+L’option **Autoriser les titres et heures** s’active séparément, après confirmation.
+Elle est désactivée par défaut et révoquée quand la sélection de calendriers est
+confirmée de nouveau, le partage est désactivé ou l’accès Android retiré (détails
+immédiatement indisponibles sans cette permission). Le compteur reste inchangé.
+
+Le fournisseur authentifié accepte aussi `details_v1`, sans argument ni extras.
+Après consentement et téléphone déverrouillé, une réponse `ok` comporte `day`,
+`captured_at_ms`, et deux listes alignées `titles` et `times` d’au plus 32 entrées
+du jour. Les titres sont limités, non conservés; aucun lieu, compte ou note n’est lu.
+Les entrées journée entière précèdent les autres, puis les heures sont locales.
+`disabled` et `unavailable` ne comportent aucune donnée. Le Centre doit protéger
+ces détails derrière son propre déverrouillage et les effacer dès qu’il est masqué.

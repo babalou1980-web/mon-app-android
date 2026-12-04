@@ -45,6 +45,17 @@ public class AgendaCentreCountTest {
         assertEquals(millis(montreal, 12, 4, 0), count.queryEnd());
     }
 
+    @Test public void instantaneousEventsAreCountedAtStartButNotAfterDay() {
+        AgendaCentreCount count = new AgendaCentreCount(day(montreal, 12, 3, 12));
+        long start = millis(montreal, 12, 3, 0);
+        long end = millis(montreal, 12, 4, 0);
+        count.consider(1L, start - 1, start - 1, false);
+        count.consider(2L, start, start, false);
+        count.consider(3L, end, end, false);
+        count.consider(4L, start, start - 1, false);
+        assertEquals(1, count.count());
+    }
+
     @Test public void handlesDstAndExactMidnightWithoutDoubleCounting() {
         AgendaCentreCount count = new AgendaCentreCount(day(montreal, 3, 8, 12));
         long start = millis(montreal, 3, 8, 0);
